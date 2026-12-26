@@ -2,12 +2,15 @@
 
 import json
 import os
+import re
+import struct
 import tempfile
+import zipfile
 from dataclasses import dataclass, field
 
 from . import formats
-from .formats import AUDIO, IMAGE, VIDEO
-from .tools import Control, ConversionError, linked
+from .formats import AUDIO, DOCUMENTS, IMAGE, PDF, VIDEO
+from .tools import Control, ConversionError, Unreadable, linked
 
 LOSSLESS_AUDIO = {"flac", "alac", "ape", "wavpack", "tta", "mlp", "truehd"}
 CODEC_NAMES = {
@@ -68,6 +71,10 @@ class Source:
     transparent: bool = False
     turned: bool = False  # by its Orientation tag
     cmyk: bool = False
+    # documents
+    count: int = 0  # pages, sheets or slides, 0 when unknown
+    has_text: bool = True
+    macros: bool = False
 
     @property
     def name(self) -> str:
@@ -79,7 +86,7 @@ class Source:
 
     @property
     def pages(self) -> int:
-        return self.frames if self.format == "tiff" else 1
+        return self.count if self.format == "pdf" else self.frames if self.format == "tiff" else 1
 
     def describe(self) -> str:
         if self.error:
@@ -100,6 +107,9 @@ class Source:
             parts.append(f"{self.frames} frames")
         elif self.pages > 1:
             parts.append(f"{self.pages} pages")
+        elif self.count:
+            word = {"pdf": "page", "sheet": "sheet", "slides": "slide"}.get(self.family, "page")
+            parts.append(f"{self.count} {word}{'' if self.count == 1 else 's'}")
         if self.duration:
             parts.append(length(self.duration))
         parts.append(file_size(self.size))
@@ -121,6 +131,13 @@ def file_size(size: float) -> str:
     return ""
 
 
+def size_on_disk(path: str) -> int:
+    """Of a file, or of everything in a folder."""
+    if not os.path.isdir(path):
+        return os.path.getsize(path) if os.path.exists(path) else 0
+    return sum(os.path.getsize(os.path.join(top, n)) for top, _, names in os.walk(path) for n in names)
+
+
 def probe(path: str, control: Control | None = None) -> Source:
     """What is in a file. Never fails: problems end up in .error."""
     known = formats.format_of(path)
@@ -133,9 +150,13 @@ def probe(path: str, control: Control | None = None) -> Source:
             raise ConversionError("The file is empty.")
         if known.family == IMAGE:
             _probe_image(source, control or Control())
+        elif known.family in DOCUMENTS:
+            _probe_document(source, control or Control())
         else:
             _probe_media(source, control or Control())
-    except ConversionError:
+    except Unreadable as error:
+        source.error = str(error)
+    except (ConversionError, zipfile.BadZipFile, struct.error, IndexError):
         source.error = "The file is empty." if source.size == 0 else "Damaged, or not the kind of file its name says."
     except OSError as error:
         source.error = error.strerror or str(error)
@@ -193,6 +214,77 @@ def _probe_media(source: Source, control: Control):
         source.family = AUDIO  # an MP4 with only sound
     else:
         raise ConversionError("no streams")
+
+
+OLE = b"\xd0\xcf\x11\xe0"  # the container of old Office files, and of new ones with a password
+LOCKED = "Protected by a password."
+# A part every healthy file of the kind has, and what to count.
+PARTS = {
+    "docx": ("word/document.xml", ""),
+    "xlsx": ("xl/workbook.", r"xl/worksheets/[^/]+\.(xml|bin)"),
+    "pptx": ("ppt/presentation.xml", r"ppt/slides/slide\d+\.xml"),
+    "odt": ("content.xml", ""), "ods": ("content.xml", ""), "odp": ("content.xml", ""),
+    "epub": ("META-INF/container.xml", ""),
+}
+
+
+def _probe_document(source: Source, control: Control):
+    with open(source.path, "rb") as file:
+        head = file.read(80)
+        if source.family == PDF:
+            _probe_pdf(source, control)
+        elif source.format in PARTS and not (head.startswith(b"<") and formats.extension(source.path)[0] == "f"):
+            if head.startswith(OLE):
+                raise Unreadable(LOCKED)
+            _probe_package(source)
+        elif source.format in ("doc", "xls", "ppt"):
+            # Many programs export web pages or RTF under these names.
+            if not head.lstrip().startswith((OLE, b"{\\rtf", b"<", b"PK", b"\t", b"\xef\xbb\xbf")):
+                raise ConversionError("not an office file")
+        elif source.format == "rtf":
+            if not head.lstrip().startswith(b"{\\rtf"):
+                raise ConversionError("not RTF")
+        elif source.format in ("mobi", "azw3"):
+            if head[60:68] not in (b"BOOKMOBI", b"TEXtREAd"):
+                raise ConversionError("not a Kindle book")
+            file.seek(struct.unpack(">I", head[78:80] + file.read(2))[0] + 12)
+            if struct.unpack(">H", file.read(2))[0]:
+                raise Unreadable("Copy-protected by the shop it is from.")
+        elif not head.startswith((b"\xff\xfe", b"\xfe\xff")) and b"\0" in head:
+            raise ConversionError("not text")
+
+
+def _probe_pdf(source: Source, control: Control):
+    try:
+        info = control.run(["pdfinfo", source.path])
+    except ConversionError as error:
+        if "password" in str(error).lower():
+            raise Unreadable(LOCKED)
+        raise
+    pages = re.search(r"^Pages:\s*(\d+)", info, re.M)
+    source.count = int(pages[1]) if pages else 0
+    if not source.count:
+        raise ConversionError("no pages")
+    source.has_text = bool(control.run(["pdftotext", "-l", "10", source.path, "-"]).strip())
+
+
+def _probe_package(source: Source):
+    part, counted = PARTS[source.format]
+    with zipfile.ZipFile(source.path) as package:
+        names = package.namelist()
+        if not any(n.startswith(part) for n in names):
+            raise ConversionError("something else")
+        if counted:
+            source.count = sum(1 for n in names if re.fullmatch(counted, n))
+        source.macros = any(n.endswith("vbaProject.bin") for n in names)
+        if "META-INF/rights.xml" in names:
+            raise Unreadable("Copy-protected by the shop it is from.")
+        if source.format in ("odt", "ods", "odp"):
+            if "META-INF/manifest.xml" in names and b"encryption-data" in package.read("META-INF/manifest.xml"):
+                raise Unreadable(LOCKED)
+            tag = {"ods": b"<table:table ", "odp": b"<draw:page "}.get(source.format)
+            if tag:
+                source.count = package.read("content.xml").count(tag)
 
 
 def _probe_image(source: Source, control: Control):

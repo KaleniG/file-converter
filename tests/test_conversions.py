@@ -1,7 +1,9 @@
 """Converts files made on the spot, and looks at what came out."""
 
+import csv
 import json
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -87,15 +89,90 @@ def make(name):
             f.write('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><circle cx="8" cy="4" r="4"/></svg>')
     elif name == "icon.ico":
         run("magick", "-size", "256x256", "xc:red", "-define", "icon:auto-resize=16,48,256", path)
+    elif name.split(".")[1] in MADE_FROM:
+        make_document(name, path)
     else:
         run("magick", "-size", "120x90", "gradient:blue-orange", path)
     return path
+
+
+NOTES = """---
+author: Someone
+---
+# Shopping list
+
+Some **bold** text with à è ì ò ù €.
+
+- apples
+- pears
+
+| Fruit | Price |
+|-------|-------|
+| Apple | 1.50  |
+
+![A picture](picture.png)
+"""
+MADE_FROM = {"md", "txt", "html", "docx", "odt", "rtf", "doc", "pdf", "csv", "tsv", "ods", "xlsx", "xls", "odp", "pptx", "ppt",
+             "epub", "mobi", "azw3", "fb2"}
+
+
+def office(source, ext):
+    with tempfile.TemporaryDirectory() as home:
+        run("soffice", f"-env:UserInstallation=file://{home}/profile", "--headless", "--convert-to", ext, "--outdir", HERE.name, source)
+
+
+def make_document(name, path):
+    stem, ext = name.split(".")
+    if ext in ("md", "txt"):
+        run("magick", "-size", "300x200", "gradient:blue-orange", os.path.join(HERE.name, "picture.png"))
+        with open(path, "w") as f:
+            f.write(NOTES if ext == "md" else "Una riga di testo: perché no?\n<b>not bold</b>\n")
+    elif ext in ("csv", "tsv"):
+        rows = [["Name", "Price", "When"], ["Mela", "1,50", "2026-01-31"], ["Pera, \"verde\"", "2,25", "2026-02-28"]]
+        with open(path, "w", newline="") as f:
+            csv.writer(f, delimiter=";" if ext == "csv" else "\t").writerows(rows)
+    elif ext == "ods":  # two sheets, with a formula
+        cells = "".join(f'<table:table-cell office:value-type="float" office:value="{n}"/>' for n in range(40))
+        with open(path + ".fods", "w") as f:
+            f.write('<?xml version="1.0" encoding="UTF-8"?><office:document '
+                    'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+                    'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" '
+                    'office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.spreadsheet"><office:body><office:spreadsheet>'
+                    f'<table:table table:name="Wide"><table:table-row>{cells}</table:table-row></table:table>'
+                    '<table:table table:name="Sums"><table:table-row><table:table-cell office:value-type="float" office:value="2"/>'
+                    '<table:table-cell table:formula="of:=[.A1]*21" office:value-type="float" office:value="42"/></table:table-row></table:table>'
+                    '</office:spreadsheet></office:body></office:document>')
+        office(path + ".fods", "ods")
+        os.rename(path + ".ods", path)
+    elif ext == "odp":
+        with open(path + ".md", "w") as f:
+            f.write("# First\n\nHello\n\n# Second\n\nWorld\n")
+        run("pandoc", "-t", "pptx", "-o", path + ".pptx", path + ".md")
+        office(path + ".pptx", "odp")
+        os.rename(path + ".odp", path)
+    elif ext in ("xlsx", "xls"):
+        office(make(f"{stem}.ods"), ext)
+    elif ext in ("pptx", "ppt"):
+        office(make(f"{stem}.odp"), ext)
+    elif ext in ("docx", "html", "epub", "odt"):
+        run("pandoc", "-s", "--embed-resources" if ext == "html" else "--standalone", "--resource-path", HERE.name, "-o", path, make("notes.md"))
+    elif ext in ("doc", "rtf", "pdf"):
+        office(make(f"{stem}.docx"), ext)
+    else:
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, HOME=home, QT_QPA_PLATFORM="offscreen"):
+            run("ebook-convert", make("notes.epub"), path)
 
 
 VIDEOS = ["film.mkv", "phone.mov", "old.avi", "silent.mp4", "surround.mkv"]
 SOUNDS = ["song.flac", "song.mp3", "song.m4a", "song.ogg", "song.opus", "song.wav", "song.wma", "song.aiff"]
 IMAGES = ["photo.jpg", "logo.png", "moving.gif", "moving.webp", "scan.tiff", "print.jpg", "drawing.svg", "icon.ico",
           "a.heic", "a.avif", "a.jxl", "a.bmp", "a.tga"]
+
+
+TEXTS = ["notes.docx", "notes.doc", "notes.odt", "notes.rtf", "notes.md", "notes.html", "notes.txt"]
+SHEETS = ["sums.ods", "sums.xlsx", "sums.xls", "prices.csv", "prices.tsv"]
+SLIDES = ["talk.odp", "talk.pptx", "talk.ppt"]
+EBOOKS = ["notes.epub", "notes.mobi", "notes.azw3", "notes.fb2"]
 
 
 class Case(unittest.TestCase):
@@ -148,7 +225,7 @@ class Everything(Case):
                             continue
                         self.assertTrue(explained.result)
                         self.assertEqual(result.status, "done", result.message)
-                        os.remove(result.path)
+                        (shutil.rmtree if os.path.isdir(result.path) else os.remove)(result.path)
 
     def test_videos(self):
         self.every(VIDEOS)
@@ -158,6 +235,21 @@ class Everything(Case):
 
     def test_images(self):
         self.every(IMAGES)
+
+    def test_texts(self):
+        self.every(TEXTS)
+
+    def test_sheets(self):
+        self.every(SHEETS)
+
+    def test_slides(self):
+        self.every(SLIDES)
+
+    def test_pdfs(self):
+        self.every(["notes.pdf"])
+
+    def test_ebooks(self):
+        self.every(EBOOKS)
 
 
 class Video(Case):
@@ -306,6 +398,109 @@ class Images(Case):
                 self.assertEqual(made.name, os.path.splitext(name)[0] + ".png")
 
 
+class Documents(Case):
+    def text(self, path):
+        """The words in any document."""
+        if path.endswith(".pdf"):
+            return run("pdftotext", "-layout", path, "-")
+        if path.endswith((".md", ".txt", ".csv", ".tsv")):
+            with open(path) as f:
+                return f.read()
+        return run("pandoc", "-t", "plain", path).replace("\xa0", " ")
+
+    def test_words_survive(self):
+        for name in TEXTS[:-1] + ["notes.pdf", "notes.epub"]:
+            for target in ("pdf", "docx", "odt", "md", "txt", "html", "epub"):
+                if target in formats.targets_of(name.split(".")[1]):
+                    with self.subTest(f"{name} to {target}"):
+                        result, = self.convert(name, target)
+                        self.assertEqual(result.status, "done", result.message)
+                        path = result.path
+                        if os.path.isdir(path):
+                            self.assertEqual(sorted(os.listdir(path)), ["media", "notes.md"])
+                            path = os.path.join(path, "notes.md")
+                        text = self.text(path)
+                        for word in ("Shopping list", "à è ì ò ù €", "pears", "1.50"):
+                            self.assertIn(word, text)
+
+    def test_pictures_beside_markdown(self):
+        shutil.copyfile(make("notes.md"), os.path.join(self.dir, "a.md"))
+        make("picture.png")
+        shutil.copyfile(os.path.join(HERE.name, "picture.png"), os.path.join(self.dir, "picture.png"))
+        for target in ("pdf", "docx"):
+            result, = self.convert(os.path.join(self.dir, "a.md"), target)
+            if target == "pdf":
+                self.assertIn("300", run("pdfimages", "-list", result.path))
+            else:
+                self.assertTrue([n for n in zipfile.ZipFile(result.path).namelist() if n.startswith("word/media/")])
+
+    def test_plain_text(self):
+        made = self.one("notes.txt", "pdf")
+        self.assertIn("<b>not bold</b>", self.text(made.path))
+        path = os.path.join(self.dir, "old.txt")
+        with open(path, "wb") as f:
+            f.write("perché no".encode("cp1252"))
+        self.assertIn("perché no", self.text(self.one(path, "pdf").path))
+
+    def test_sheets_to_pdf(self):
+        made = self.one("sums.xlsx", "pdf")
+        self.assertEqual(made.count, 2)
+        sizes = re.findall(r"size:\s+([\d.]+) x ([\d.]+)", run("pdfinfo", "-l", "2", made.path))
+        self.assertEqual([float(w) > float(h) for w, h in sizes], [True, False])  # only the wide one lies on its side
+        self.assertGreater(self.one("sums.xlsx", "pdf", Options(fit_columns=False)).count, 2)
+
+    def test_csv(self):
+        result, = self.convert("sums.xlsx", "csv")
+        self.assertEqual(sorted(os.listdir(result.path)), ["Sums.csv", "Wide.csv"])
+        self.assertEqual(os.path.basename(result.path), "sums (CSV)")
+        self.assertEqual(self.text(os.path.join(result.path, "Sums.csv")).strip(), "2,42")
+        made = self.one("prices.csv", "xlsx")  # with ; and quotes
+        self.assertIn(b'name="prices"', zipfile.ZipFile(made.path).read("xl/workbook.xml"))
+        back = self.one(made.path, "csv")
+        with open(back.path) as f:
+            rows = list(csv.reader(f))
+        self.assertEqual([len(r) for r in rows], [3, 3, 3])
+        self.assertEqual(rows[2][0], 'Pera, "verde"')
+
+    def test_pages_to_pictures(self):
+        result, = self.convert("talk.pptx", "jpg")
+        self.assertEqual(sorted(os.listdir(result.path)), ["Page 1.jpg", "Page 2.jpg"])
+        self.assertTrue(self.one("notes.pdf", "png").path.endswith("notes.png"))
+        results = self.convert(["talk.pptx", "notes.pdf"], "jpg", output=batch.ARCHIVE)
+        self.assertEqual([r.status for r in results], ["done", "done"])
+        self.assertEqual(sorted(zipfile.ZipFile(self.batch.archive_path).namelist()),
+                         ["notes.jpg", "talk (JPG)/Page 1.jpg", "talk (JPG)/Page 2.jpg"])
+
+    def test_metadata_can_be_removed(self):
+        self.assertIn("Someone", str(tags(self.one("notes.docx", "pdf").path, "all")))
+        for target in ("pdf", "odt", "epub"):
+            with self.subTest(target):
+                self.assertNotIn("Someone", str(tags(self.one("notes.docx", target, Options(strip_metadata=True)).path, "all")))
+
+    def test_problems_are_named(self):
+        run("qpdf", "--encrypt", "--user-password=a", "--owner-password=b", "--bits=256", "--", make("notes.pdf"), os.path.join(self.dir, "locked.pdf")) \
+            if shutil.which("qpdf") else None
+        if shutil.which("qpdf"):
+            self.assertIn("password", probe.probe(os.path.join(self.dir, "locked.pdf")).error)
+        for ext in ("docx", "xlsx", "odt", "doc", "pdf", "epub", "mobi", "rtf"):
+            path = os.path.join(self.dir, f"bad.{ext}")
+            with open(path, "w") as f:
+                f.write("this is something else entirely, with enough text to look like a file" * 3)
+            self.assertIn("Damaged", probe.probe(path).error, ext)
+
+    def test_scans(self):
+        scan = self.one("photo.jpg", "pdf")
+        self.assertFalse(scan.has_text)
+        self.assertTrue(any("scans" in w for w in info.explain("docx", [scan], Options()).warnings))
+        result, = self.convert(scan.path, "txt")
+        self.assertIn("no text", result.message)
+
+    def test_together_into_pdf(self):
+        self.assertIn("pdf", formats.common_targets([("docx", "text"), ("jpg", "image"), ("xlsx", "sheet"), ("pdf", "pdf")]))
+        results = self.convert(["notes.docx", "photo.jpg", "notes.pdf"], "pdf")
+        self.assertEqual([r.status for r in results], ["done", "done", "skipped"])
+
+
 class Output(Case):
     def test_never_overwrites(self):
         self.one("logo.png", "webp")
@@ -369,6 +564,7 @@ class Tables(unittest.TestCase):
         self.assertNotIn("mp4", common)
         self.assertEqual(common["mp3"], formats.QUICK)
         self.assertEqual(formats.common_targets([("mov", "video"), ("jpg", "image")]), {})
+        self.assertNotIn("docx", formats.common_targets([("docx", "text")]))
         self.assertIn("mp4", formats.common_targets([("gif", "image")]))
         self.assertNotIn("mp4", formats.common_targets([("gif", "image"), ("jpg", "image")]))
 

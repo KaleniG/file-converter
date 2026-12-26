@@ -30,6 +30,7 @@ class Options:
     background: str = "white"  # behind see-through areas, where a format has none
     strip_metadata: bool = False
     gpu: bool = False
+    fit_columns: bool = True  # shrink wide sheets to the width of the paper
     recompress: bool = False  # also files that are in the target format already
 
     def codec_for(self, target: str) -> str | None:

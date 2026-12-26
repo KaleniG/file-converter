@@ -1,5 +1,7 @@
 {
   lib,
+  callPackage,
+  writeText,
   python3Packages,
   wrapGAppsHook4,
   gobject-introspection,
@@ -13,6 +15,21 @@
   vtracer,
   exiftool,
   _7zz,
+  pandoc,
+  poppler-utils,
+  libreoffice,
+  calibre,
+  # fonts of the same widths as Microsoft's, or documents don't fit their pages
+  carlito,
+  caladea,
+  liberation_ttf,
+  qpdf, # only for the tests
+  # The large ones can be left out. What needs them then disappears from the app.
+  withLibreOffice ? true, # Word, Excel, PowerPoint and OpenDocument files
+  withCalibre ? true, # ebooks
+  withPdf2docx ? true, # PDF to Word, ODT and Markdown
+  # Minutes of real conversions, so only in `nix flake check`, not on every install.
+  runTests ? false,
 }:
 
 let
@@ -25,11 +42,35 @@ let
     vtracer
     exiftool
     _7zz
-  ];
+    pandoc
+    poppler-utils
+    python3Packages.weasyprint
+    (callPackage ./nix/mat2.nix { })
+  ]
+  ++ lib.optional withLibreOffice libreoffice
+  ++ lib.optional withCalibre calibre
+  ++ lib.optional withPdf2docx python3Packages.pdf2docx;
+
+  fonts = writeText "file-converter-fonts.conf" ''
+    <?xml version="1.0"?>
+    <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+    <fontconfig>
+      <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+      <dir>${carlito}/share/fonts</dir>
+      <dir>${caladea}/share/fonts</dir>
+      <dir>${liberation_ttf}/share/fonts</dir>
+      <cachedir prefix="xdg">fontconfig</cachedir>
+      <alias binding="same"><family>Calibri</family><accept><family>Carlito</family></accept></alias>
+      <alias binding="same"><family>Cambria</family><accept><family>Caladea</family></accept></alias>
+      <alias binding="same"><family>Arial</family><accept><family>Liberation Sans</family></accept></alias>
+      <alias binding="same"><family>Times New Roman</family><accept><family>Liberation Serif</family></accept></alias>
+      <alias binding="same"><family>Courier New</family><accept><family>Liberation Mono</family></accept></alias>
+    </fontconfig>
+  '';
 in
 python3Packages.buildPythonApplication {
   pname = "file-converter";
-  version = "0.1.0";
+  version = "0.2.0";
   pyproject = true;
 
   # only what the app is made of, so editing the README doesn't rebuild it
@@ -56,7 +97,11 @@ python3Packages.buildPythonApplication {
   ];
 
   # real conversions, of files made on the spot
-  nativeCheckInputs = [ python3Packages.unittestCheckHook ] ++ tools;
+  doCheck = runTests;
+  nativeCheckInputs = [ python3Packages.unittestCheckHook qpdf ] ++ tools;
+  preCheck = ''
+    export FILE_CONVERTER_FONTS=${fonts}
+  '';
   unittestFlags = [
     "-s"
     "tests"
@@ -65,7 +110,8 @@ python3Packages.buildPythonApplication {
   # one wrapper: python's, with the GApps environment
   dontWrapGApps = true;
   preFixup = ''
-    makeWrapperArgs+=("''${gappsWrapperArgs[@]}" --prefix PATH : ${lib.makeBinPath tools})
+    makeWrapperArgs+=("''${gappsWrapperArgs[@]}" --prefix PATH : ${lib.makeBinPath tools} \
+      --set FILE_CONVERTER_FONTS ${fonts})
   '';
 
   postInstall = ''
@@ -75,14 +121,14 @@ python3Packages.buildPythonApplication {
 
     # The menu of Files reads what can become what from this table.
     install -Dm644 data/nautilus.py $out/share/nautilus-python/extensions/file-converter.py
-    PYTHONPATH=. python3 -m file_converter.table > $out/share/file-converter-menu.json
+    PATH=${lib.makeBinPath tools}:$PATH PYTHONPATH=. python3 -m file_converter.table > $out/share/file-converter-menu.json
     substituteInPlace $out/share/nautilus-python/extensions/file-converter.py \
       --replace-fail @command@ $out/bin/file-converter \
       --replace-fail @table@ $out/share/file-converter-menu.json
   '';
 
   meta = {
-    description = "Convert videos, audio and images from the right-click menu of GNOME Files";
+    description = "Convert videos, audio, images, documents and ebooks from the right-click menu of GNOME Files";
     homepage = "https://github.com/KaleniG/file-converter";
     mainProgram = "file-converter";
     license = lib.licenses.mit;

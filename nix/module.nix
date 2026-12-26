@@ -4,6 +4,11 @@
 
 let
   cfg = config.programs.file-converter;
+  engine = what: lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = "Whether File Converter can use ${what}.";
+  };
 in
 {
   options.programs.file-converter = {
@@ -11,10 +16,20 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.callPackage ../package.nix { };
-      defaultText = lib.literalExpression "pkgs.callPackage ./package.nix { }";
+      default = pkgs.callPackage ../package.nix {
+        withLibreOffice = cfg.libreoffice.enable;
+        withCalibre = cfg.calibre.enable;
+        withPdf2docx = cfg.pdf2docx.enable;
+      };
+      defaultText = lib.literalExpression "pkgs.callPackage ./package.nix { ... }";
       description = "The File Converter package to install.";
     };
+
+    # The largest programs it uses. Without one, what needs it disappears from the
+    # app. They are not installed themselves: no launchers, no file associations.
+    libreoffice.enable = engine "LibreOffice (1.8 GB): Word, Excel, PowerPoint and OpenDocument files";
+    calibre.enable = engine "Calibre (0.3 GB): ebooks";
+    pdf2docx.enable = engine "pdf2docx (1.4 GB): PDF to Word, ODT and Markdown";
   };
 
   config = lib.mkIf cfg.enable {

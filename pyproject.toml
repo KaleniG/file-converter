@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "file-converter"
-version = "0.1.0"
-description = "Convert videos, audio and images from GNOME Files"
+version = "0.2.0"
+description = "Convert videos, audio, images, documents and ebooks from GNOME Files"
 requires-python = ">=3.12"
 dependencies = ["PyGObject"]
 

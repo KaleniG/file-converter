@@ -23,14 +23,26 @@ one simple window in front of the programs most people already trust for this.
 | Audio | MP3, FLAC, WAV, M4A, Opus, OGG, AIFF, WMA, AC3 | FFmpeg |
 | Images | JPG, PNG, WebP, PDF, AVIF, HEIC, JXL, TIFF, BMP, ICO, GIF | ImageMagick, librsvg, img2pdf |
 | Images | SVG, redrawn as shapes | VTracer |
+| Documents: Word, ODT, RTF | each other, PDF, Markdown, HTML, text, EPUB | LibreOffice, Pandoc |
+| Markdown, HTML, text | PDF, Word, ODT, RTF, EPUB, HTML | Pandoc, WeasyPrint |
+| Spreadsheets: Excel, ODS, CSV, TSV | each other, PDF, HTML | LibreOffice |
+| Presentations: PowerPoint, ODP | each other, PDF, JPG, PNG | LibreOffice, Poppler |
+| PDF | Word, ODT, Markdown, text, HTML, JPG, PNG, SVG, EPUB | pdf2docx, Poppler, Calibre |
+| Ebooks: EPUB, MOBI, AZW3, FB2 | each other, PDF, Word, text | Calibre |
 
-Documents, ebooks, fonts, 3D models, archives and data files are planned.
+Several pages or sheets that become pictures or CSV files go into a folder.
+Text recognition (OCR), fonts, 3D models, archives and data files are planned.
 
 ## Good to know
 
 - MP4 uses H.264, which plays everywhere. H.265 and AV1 are under *More Options*
 - With an NVIDIA card, *More Options* has a switch to encode on it: much faster, but
   larger files
+- PDFs only store where each letter goes, so PDF to Word is a guess. Scans have no text
+  to convert
+- Wide spreadsheets are shrunk to the width of the page. *More Options* has a switch
+- Files protected by a password or by a shop's copy protection are refused
+- Web pages load their pictures while they are converted, as in a browser
 - Metadata is kept where the new format can hold it. *Remove Metadata* leaves out
   location, camera, author, dates and cover art. Color profiles stay, or colors
   could change
@@ -47,9 +59,19 @@ inputs.file-converter = {
 # a NixOS module
 { inputs, ... }: {
   imports = [ inputs.file-converter.nixosModules.default ];
-  programs.file-converter.enable = true;
+  programs.file-converter = {
+    enable = true;
+    # The largest programs it uses, all on by default. What needs them disappears
+    # from the app when they are off.
+    # libreoffice.enable = false;      # 1.8 GB: office files
+    # calibre.enable = false;          # 0.3 GB: ebooks
+    # pdf2docx.enable = false;         # 1.4 GB: PDF to Word
+  };
 }
 ```
+
+LibreOffice and the others only work inside File Converter: they get no launchers and
+don't open any files.
 
 Then restart Files with `nautilus -q`.
 
@@ -63,13 +85,14 @@ file-converter --quick webp photo.png       # converts right away
 ## Development
 
 ```sh
-nix build            # the package, with tests that convert files made on the spot
-nix flake check      # also pyflakes
+nix build            # the package
+nix flake check      # the tests, which convert files made on the spot, and pyflakes
 nix develop          # a shell with the dependencies
 ```
 
 - `formats.py`: every format, and what can become what. Start here to add one
-- `media.py`, `images.py`: the converters. `media.plan()` decides, and the info
+- `routes.py`: which programs turn one kind of document into another
+- `media.py`, `images.py`, `documents.py`: the converters. `media.plan()` decides, and the info
   buttons describe that same plan
 - `info.py`: the explanations
 - `batch.py`: puts results where they belong

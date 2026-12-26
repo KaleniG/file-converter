@@ -47,7 +47,10 @@ def has_files(folder, deadline):
 def common_targets(formats):
     """{target: how easy to reach} that work for all formats, like
     file_converter.formats.common_targets."""
-    tables = [FORMATS[f]["targets"] for f in dict.fromkeys(formats)]
+    tables = [dict(FORMATS[f]["targets"]) for f in dict.fromkeys(formats)]
+    if len(tables) > 1:
+        for fmt, table in zip(dict.fromkeys(formats), tables):
+            table.setdefault(fmt, QUICK)  # skipped, so it doesn't rule the format out
     common = {t: max(table[t] for table in tables) for t in tables[0] if all(t in table for table in tables)}
     if len({FORMATS[f]["family"] for f in formats}) > 1:
         common.pop("gif", None)

@@ -58,7 +58,8 @@ def info_box(target: str, explanation: info.Explanation) -> Gtk.Widget:
         for kind, text in explanation.changes:
             changes.append(change_line(kind, text))
         box.append(changes)
-    box.append(wrapped(f"Made with {explanation.tool}", "caption", "dim-label"))
+    if explanation.tool:
+        box.append(wrapped(f"Made with {explanation.tool}", "caption", "dim-label"))
     return box
 
 

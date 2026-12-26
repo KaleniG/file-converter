@@ -12,8 +12,8 @@ from dataclasses import dataclass, field
 
 from gi.repository import Gio, GLib
 
-from . import images, media
-from .formats import FORMATS, IMAGE, VIDEO
+from . import documents, images, media
+from .formats import DOCUMENTS, FORMATS, IMAGE, VIDEO
 from .options import Options
 from .probe import Source
 from .tools import Control, ConversionError, Stopped
@@ -53,7 +53,8 @@ class Batch:
         self._report = on_progress
         # FFmpeg uses every core by itself for video.
         heavy = any(s.family == VIDEO for s in self.sources) and FORMATS[self.target].family in (VIDEO, IMAGE)
-        workers = 1 if heavy else max(1, min(4, (os.cpu_count() or 2) - 1))
+        most = 2 if any(s.family in DOCUMENTS for s in self.sources) else 4  # LibreOffice needs memory
+        workers = 1 if heavy else max(1, min(most, (os.cpu_count() or 2) - 1))
         collected = None
         if self.output == ARCHIVE and self.sources:
             home = self.folder or os.path.dirname(os.path.abspath(self.sources[0].path))
@@ -106,13 +107,19 @@ class Batch:
         # In a hidden folder on the same disk, so the finished file moves into place in one step.
         with tempfile.TemporaryDirectory(prefix=".file-converter-", dir=folder) as work:
             out = os.path.join(work, f"out.{ext}")
-            still = source.family == IMAGE and self.target not in ("mp4", "webm")
-            engine = images if still else media
+            engine = engine_for(source, self.target)
             engine.convert(source, self.target, self.options, out, work, control)
-            if not os.path.exists(out) or not os.path.getsize(out):
+            out = self._collect(out, os.path.join(work, documents.MANY))
+            several = os.path.isdir(out)
+            made = [os.path.join(top, n) for top, _, names in os.walk(out) for n in names] if several else [out]
+            if not made or not all(os.path.exists(p) for p in made):
                 raise ConversionError("Nothing came out of the conversion.")
-            engine.check(source, self.target, out, control)
-            os.chmod(out, os.stat(original).st_mode & 0o666 | 0o600)
+            if not several:
+                engine.check(source, self.target, out, control)
+            if not any(os.path.getsize(p) for p in made):
+                raise ConversionError("The new file is empty.")
+            for path in made:
+                os.chmod(path, os.stat(original).st_mode & 0o666 | 0o600)
             message = ""
             if self.output == REPLACE:
                 try:
@@ -120,7 +127,20 @@ class Batch:
                 except GLib.Error:
                     message = "The original was kept: there is no Trash on this disk."
             name = os.path.splitext(os.path.basename(original))[0]
+            if several:
+                return Result(source, "done", publish_folder(out, folder, f"{name} ({FORMATS[self.target].name})"), message)
             return Result(source, "done", publish(out, folder, name, ext), message)
+
+    @staticmethod
+    def _collect(out: str, many: str) -> str:
+        """The new file, or the folder with them when there are several."""
+        if not os.path.isdir(many):
+            return out
+        names = os.listdir(many)
+        if len(names) != 1 or os.path.isdir(os.path.join(many, names[0])):
+            return many
+        os.replace(os.path.join(many, names[0]), out)
+        return out
 
     def _pack(self, collected: str, home: str):
         done = [r for r in self.results if r.status == "done"]
@@ -131,8 +151,11 @@ class Batch:
             packed = os.path.join(work, f"out.{self.archive}")
             if self.archive == "zip":
                 with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as archive:
-                    for name in names:
-                        archive.write(os.path.join(collected, name), name)
+                    for top, _, inside in os.walk(collected):
+                        for name in sorted(inside):
+                            path = os.path.join(top, name)
+                            if not os.path.relpath(path, collected).startswith("."):
+                                archive.write(path, os.path.relpath(path, collected))
             elif self.archive == "tar.gz":
                 with tarfile.open(packed, "w:gz") as archive:
                     for name in names:
@@ -142,6 +165,32 @@ class Batch:
             self.archive_path = publish(packed, home, f"{stem} ({FORMATS[self.target].name})", self.archive)
         for result in done:
             result.path = self.archive_path
+
+
+def engine_for(source: Source, target: str):
+    """The module that converts this file."""
+    if source.family in DOCUMENTS:
+        return documents
+    if source.family == IMAGE and target not in ("mp4", "webm"):
+        return images
+    return media
+
+
+def publish_folder(made: str, folder: str, name: str) -> str:
+    """Moves a folder to folder/name, or "name (2)" when taken."""
+    number = 1
+    while True:
+        target = os.path.join(folder, f"{name}{'' if number == 1 else f' ({number})'}")
+        try:
+            os.mkdir(target)
+        except FileExistsError:
+            number += 1
+            continue
+        try:
+            os.rename(made, target)  # replaces the empty folder
+        except OSError:  # another disk
+            shutil.copytree(made, target, dirs_exist_ok=True)
+        return target
 
 
 def publish(made: str, folder: str, name: str, ext: str) -> str:

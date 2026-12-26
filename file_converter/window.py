@@ -6,8 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from . import batch, files, formats, info, media, probe, settings, tools
-from .formats import AUDIO, FORMATS, IMAGE, MORE, VIDEO
+from . import batch, documents, files, formats, info, media, probe, settings, tools
+from .formats import AUDIO, DOCUMENTS, EBOOK, FORMATS, IMAGE, MORE, PDF, SHEET, SLIDES, TEXT, VIDEO
 from .notify import notify
 from .options import BALANCED, BEST, CODEC_CHOICES, SMALL, Options
 from .quick import outcome
@@ -93,7 +93,7 @@ class Window(Adw.ApplicationWindow):
 
     def _build_empty(self):
         page = Adw.StatusPage(icon_name="io.github.kalenig.FileConverter-symbolic", title="Convert Files",
-                              description="Drop videos, audio, images or folders here", css_classes=["drop-hint"])
+                              description="Drop videos, audio, images, documents or folders here", css_classes=["drop-hint"])
         page.set_child(Gtk.Button(label="Choose Files…", action_name="win.add", halign=Gtk.Align.CENTER,
                                   css_classes=["pill", "suggested-action"]))
         return page
@@ -154,11 +154,13 @@ class Window(Adw.ApplicationWindow):
         self.bitrate_row = self._combo_row("Sound Bitrate", ["Automatic"] + [f"{b} kbit/s" for b in BITRATES[1:]])
         self.size_row = self._combo_row("Longest Side", ["Same as the original"] + [f"{s} pixels" for s in IMAGE_SIZES[1:]])
         self.background_row = self._combo_row("Behind See-Through Areas", ["White", "Black"])
+        self.fit_row = self._switch_row("Fit Columns on the Page", "Shrinks wide sheets, so no columns end up on other pages")
+        self.fit_row.set_active(True)
         self.gpu_row = self._switch_row("Use the Graphics Card", "Much faster, but the file is larger")
         self.recompress_row = self._switch_row("Also Compress Files Already in This Format", "Otherwise they are skipped")
-        self.strip_row = self._switch_row("Remove Metadata", "Location, camera, author, dates and cover art")
+        self.strip_row = self._switch_row("Remove Metadata", "Such as location, camera, author, dates and cover art")
         for row in (self.codec_row, self.resolution_row, self.fps_row, self.bitrate_row, self.size_row,
-                    self.background_row, self.gpu_row, self.recompress_row, self.strip_row):
+                    self.background_row, self.fit_row, self.gpu_row, self.recompress_row, self.strip_row):
             self.more_row.add_row(row)
         self.settings_group.add(self.more_row)
         box.append(self.settings_group)
@@ -219,10 +221,11 @@ class Window(Adw.ApplicationWindow):
             return
         dialog = Gtk.FileDialog(title="Choose Files")
         listing = Gio.ListStore.new(Gtk.FileFilter)
-        for name, families in (("All supported files", None), ("Videos", VIDEO), ("Audio", AUDIO), ("Images", IMAGE)):
+        for name, families in (("All supported files", None), ("Videos", {VIDEO}), ("Audio", {AUDIO}), ("Images", {IMAGE}),
+                               ("Documents", {TEXT, SHEET, SLIDES, PDF}), ("Ebooks", {EBOOK})):
             file_filter = Gtk.FileFilter(name=name)
             for ext, fmt in formats.BY_EXT.items():
-                if families in (None, FORMATS[fmt].family):
+                if families is None or FORMATS[fmt].family in families:
                     file_filter.add_suffix(ext)
             listing.append(file_filter)
         dialog.set_filters(listing)
@@ -262,7 +265,7 @@ class Window(Adw.ApplicationWindow):
             self._toast_nothing()
 
     def _toast_nothing(self):
-        dialog = Adw.AlertDialog(heading="Nothing to convert", body="There are no videos, audio files or images here.")
+        dialog = Adw.AlertDialog(heading="Nothing to convert", body="There are no files here that can be converted.")
         dialog.add_response("ok", "OK")
         dialog.present(self)
 
@@ -303,7 +306,7 @@ class Window(Adw.ApplicationWindow):
             if self._common(self.sources):
                 self.family_toggles.add(Adw.Toggle(name="all", label="All Files"))
             for family, n in counts.items():
-                self.family_toggles.add(Adw.Toggle(name=family, label=family_label(family, n).capitalize()))
+                self.family_toggles.add(Adw.Toggle(name=family, label=family_label(family, n)))
             names = (["all"] if self._common(self.sources) else []) + list(counts)
             wanted = self.group or "all"
             if wanted not in names:
@@ -325,7 +328,7 @@ class Window(Adw.ApplicationWindow):
         self.files_list.remove_all()
         sources = self.chosen_sources()
         families = {s.family for s in sources if s.family}
-        self.files_group.set_title(family_label(families.pop(), len(sources)).capitalize() if len(families) == 1
+        self.files_group.set_title(family_label(families.pop(), len(sources)) if len(families) == 1
                                    else files_label(len(sources)))
         self.files_group.set_description(probe.file_size(sum(s.size for s in sources)) if len(sources) > 1 else None)
         shown = sources if self.show_all_files or len(sources) <= SHOWN_FILES + 1 else sources[:SHOWN_FILES]
@@ -429,8 +432,9 @@ class Window(Adw.ApplicationWindow):
             image_size=IMAGE_SIZES[self.size_row.get_selected()] if still else None,
             background=BACKGROUNDS[self.background_row.get_selected()],
             strip_metadata=self.strip_row.get_active(),
+            fit_columns=self.fit_row.get_active(),
             gpu=self.gpu_row.get_active() and tools.has_nvenc(),
-            recompress=self.recompress_row.get_active() or all(s.format == target for s in self.chosen_sources() if not s.error),
+            recompress=self.recompress_row.get_active() and self.recompress_row.get_visible() or all(s.format == target for s in self.chosen_sources() if not s.error),
         )
 
     def _kind(self, target) -> tuple[bool, bool]:
@@ -449,11 +453,14 @@ class Window(Adw.ApplicationWindow):
         video, still = self._kind(target)
         output = self.output.get_active_name()
 
-        lossless = (fmt.lossless and not video) or options.codec == "alac"
+        papers = [s for s in sources if s.family in DOCUMENTS and s.format != target]
+        lossless = (fmt.lossless and not video and not papers) or options.codec == "alac"
         self.quality.set_sensitive(not lossless)
-        copied = not still and self._all_copied(sources, target, options)
+        self.quality_row.set_visible(not papers or any(documents.has_quality(s, target) for s in papers) or still)
+        copied = not still and not papers and self._all_copied(sources, target, options)
         self.quality_row.set_subtitle(f"{fmt.name} always keeps everything" if lossless
-                                      else "Copied without losing quality" if copied else "")
+                                      else "Copied without losing quality" if copied
+                                      else "Of the pictures inside" if papers and target == "pdf" else "")
         self.output_row.set_subtitle({
             batch.NEW: "The originals stay",
             batch.REPLACE: "The originals move to the Trash",
@@ -472,9 +479,10 @@ class Window(Adw.ApplicationWindow):
         self.bitrate_row.set_visible(bool(sounds) and not lossless and target != "gif")
         self.size_row.set_visible(still and target not in ("ico",))
         self.background_row.set_visible(still and any(s.transparent for s in sources) and target in ("jpg", "bmp", "pdf"))
+        self.fit_row.set_visible(target == "pdf" and any(s.family == SHEET for s in sources))
         self.gpu_row.set_visible(video and tools.has_nvenc() and (options.codec_for(target) in media.NVENC_CQ))
         same = sum(1 for s in sources if s.format == target)
-        self.recompress_row.set_visible(0 < same < len(sources))
+        self.recompress_row.set_visible(0 < same < len(sources) and not any(s.family in DOCUMENTS for s in sources))
 
         self._fill_result(sources, options, same)
         if not self.batch:
@@ -499,6 +507,8 @@ class Window(Adw.ApplicationWindow):
         if to_do:
             name = os.path.splitext(to_do[0].name)[0]
             made = f"{name}.{FORMATS[self.target].exts[0]}"
+            if to_do[0].family in DOCUMENTS and to_do[0].count > 1 and self.target in ("jpg", "png", "svg", "csv", "tsv"):
+                made = f"{name} ({FORMATS[self.target].name})"  # a folder
             more = f" and {n - 1} more" if n > 1 else ""
             self.result_box.append(wrapped(f"{GLib.filename_display_name(to_do[0].name)} → {GLib.filename_display_name(made)}{more}",
                                            "dim-label", "caption"))
@@ -579,8 +589,7 @@ class Window(Adw.ApplicationWindow):
             title = f"Couldn't convert {files_label(len(failed))}"
             text = f"{files_label(len(done))} converted." if done else ""
         elif done:
-            before, after = sum(r.source.size for r in done), sum(
-                os.path.getsize(p) for p in {r.path for r in done} if os.path.exists(p))
+            before, after = sum(r.source.size for r in done), sum(probe.size_on_disk(p) for p in {r.path for r in done})
             text += f"\n{probe.file_size(before)} → {probe.file_size(after)}"
         notes = {r.message for r in done if r.message}
         self.done_page.set_title(title)

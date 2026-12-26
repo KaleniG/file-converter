@@ -3,8 +3,8 @@ files. Everything shown behind the info buttons comes from here."""
 
 from dataclasses import dataclass, field
 
-from . import images, media
-from .formats import AUDIO, FORMATS, IMAGE, VIDEO
+from . import documents, images, media, routes
+from .formats import AUDIO, DOCUMENTS, FORMATS, IMAGE, PDF, SHEET, SLIDES, TEXT, VIDEO
 from .options import AUDIO_CODECS, SMALL, VIDEO_CODECS, Options
 from .probe import Source, codec_name, length
 from .tools import ConversionError
@@ -27,20 +27,26 @@ class Explanation:
     tool: str
     changes: list[tuple[str, str]] = field(default_factory=list)
     result: str = ""  # what comes out, in one line
+    total: int = 0  # files that are explained
 
     @property
     def warnings(self) -> list[str]:
         return [text for kind, text in self.changes if kind == WARNING]
 
 
-def tool_for(target: str, family: str) -> str:
-    if target == "svg":
-        return "VTracer"
-    if target == "pdf":
-        return "ImageMagick and img2pdf"
-    if family == IMAGE and target not in ("mp4", "webm"):
-        return "ImageMagick"
-    return "FFmpeg"
+def tools_for(target: str, sources: list[Source]) -> str:
+    names: dict[str, None] = {}
+    for source in sources:
+        if source.format == target and source.family in DOCUMENTS:
+            continue
+        if source.family in DOCUMENTS:
+            names.update(dict.fromkeys(routes.names(source.format, target)))
+        elif source.family == IMAGE and target not in ("mp4", "webm"):
+            names.update(dict.fromkeys({"svg": ["VTracer"], "pdf": ["ImageMagick", "img2pdf"]}.get(target, ["ImageMagick"])))
+        else:
+            names["FFmpeg"] = None
+    found = list(names)
+    return " and ".join(filter(None, [", ".join(found[:-1]), *found[-1:]]))
 
 
 def _files(n: int, total: int, text: str) -> str:
@@ -50,24 +56,31 @@ def _files(n: int, total: int, text: str) -> str:
 
 def explain(target: str, sources: list[Source], options: Options) -> Explanation:
     fmt = FORMATS[target]
-    family = sources[0].family if sources else fmt.family
-    e = Explanation(fmt.about, fmt.good_for, tool_for(target, family))
     readable = [s for s in sources if not s.error]
-    if not readable:
-        return e
-    if family == IMAGE and target not in ("mp4", "webm"):
-        _images(e, target, readable, options)
-    else:
-        _media(e, target, readable, options)
-    if options.strip_metadata:
-        e.changes.append((LOSS, "Metadata such as location, camera, author and dates is left out"))
+    e = Explanation(fmt.about, fmt.good_for, tools_for(target, readable), total=len(readable))
+    # Documents and photos can both become PDFs, for example.
+    groups = [(part, [s for s in readable if test(s)]) for part, test in (
+        (_documents, lambda s: s.family in DOCUMENTS and s.format != target),
+        (_images, lambda s: s.family == IMAGE and target not in ("mp4", "webm")),
+        (_media, lambda s: s.family in (VIDEO, AUDIO) or s.family == IMAGE and target in ("mp4", "webm")),
+    )]
+    groups = [(part, found) for part, found in groups if found]
+    for part, found in groups:
+        part(e, target, found, options)
+    if len(groups) > 1:
+        e.result = fmt.name
+    if groups and options.strip_metadata:
+        if any(s.family in DOCUMENTS for s in readable) and target not in documents.STRIPPABLE:
+            e.changes.append((WARNING, f"Metadata, such as the author, may stay: it can't be removed from {fmt.name}"))
+        else:
+            e.changes.append((LOSS, "Metadata such as location, camera, author and dates is left out"))
     return e
 
 
 def _count(e: Explanation, sources, kind: str, text: str, test):
     n = sum(1 for s in sources if test(s))
     if n:
-        e.changes.append((kind, _files(n, len(sources), text)))
+        e.changes.append((kind, _files(n, e.total, text)))
 
 
 def _one(values, form=str) -> str:
@@ -85,7 +98,7 @@ def _media(e: Explanation, target: str, sources: list[Source], options: Options)
         except ConversionError:
             silent += 1
     if silent:
-        e.changes.append((WARNING, _files(silent, len(sources), "There is no sound to convert")))
+        e.changes.append((WARNING, _files(silent, e.total, "There is no sound to convert")))
     if not plans:
         return
     kept = [s for s, _ in plans]
@@ -130,7 +143,8 @@ def _media(e: Explanation, target: str, sources: list[Source], options: Options)
               lambda s, p: s.interlaced and not p.video_copied)
     count(WARNING, "The colors change from HDR to normal, because this format can't show HDR everywhere", lambda s, p: p.tonemapped)
     if target == "gif":
-        e.changes += [(LOSS, "The sound is lost"), (LOSS, "Only 256 colors, and fewer frames per second")]
+        count(LOSS, "The sound is lost", lambda s, p: s.sounds)
+        count(LOSS, "Only 256 colors, and fewer frames per second", lambda s, p: True)
         count(WARNING, "GIFs of more than 30 seconds get very large", lambda s, p: s.duration > 30)
     count(LOSS, "Chapters are lost", lambda s, p: s.chapters and target not in media.KEEPS_CHAPTERS)
     count(LOSS, "Made smaller", lambda s, p: p.video and target != "gif"
@@ -159,10 +173,13 @@ def _images(e: Explanation, target: str, sources: list[Source], options: Options
     def count(kind, text, test):
         _count(e, sources, kind, text, test)
 
+    def always(_source):
+        return True
+
     lossy_source = {"jpg", "heic", "avif", "webp", "jxl"}
     if target == "svg":
-        e.changes.append((LOSS, "Fine detail and smooth color changes are lost"))
-        e.changes.append((GAIN, "Stays sharp when enlarged"))
+        count(LOSS, "Fine detail and smooth color changes are lost", always)
+        count(GAIN, "Stays sharp when enlarged", always)
     elif target == "pdf":
         def kept_as_is(s):
             return (s.format == "jpg" and not s.turned and not s.cmyk and options.image_size is None
@@ -177,13 +194,12 @@ def _images(e: Explanation, target: str, sources: list[Source], options: Options
     elif target == "ico":
         count(LOSS, "Made smaller, at most 256 pixels", lambda s: max(s.width, s.height) > 256)
     elif fmt.lossless:
-        e.changes.append((SAME, "Nothing is lost"))
+        count(SAME, "Nothing is lost", always)
         count(WARNING, f"The original is already compressed, so {fmt.name} makes it larger, not better",
               lambda s: s.format in lossy_source)
     else:
-        e.changes.append((LOSS, "Fine detail is lost" if options.quality == SMALL else
-                          "A little detail is lost, hard to see" + (
-                              ", but more each time it is converted" if any(s.format in lossy_source for s in sources) else "")))
+        count(LOSS, "Fine detail is lost" if options.quality == SMALL else "A little detail is lost, hard to see" + (
+            ", but more each time it is converted" if any(s.format in lossy_source for s in sources) else ""), always)
         if target in ("webp", "avif", "heic", "jxl"):
             count(GAIN, "Usually smaller", lambda s: s.format in ("jpg", "png", "bmp", "tiff"))
     count(WARNING, f"See-through areas become {options.background}",
@@ -200,6 +216,79 @@ def _images(e: Explanation, target: str, sources: list[Source], options: Options
     e.result = " · ".join(filter(None, [fmt.name, size]))
 
 
+OFFICE = {"docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "pptx", "ppt", "odp"}
+
+
+def _documents(e: Explanation, target: str, sources: list[Source], options: Options):
+    fmt = FORMATS[target]
+
+    def count(kind, text, test=lambda s: True):
+        _count(e, sources, kind, text, test)
+
+    def pdf(s):
+        return s.format == "pdf"
+
+    def sheet(s):
+        return s.family == SHEET
+
+    if target == "pdf":
+        count(SAME, "Looks the same everywhere, and prints as you see it", lambda s: s.format in OFFICE)
+        count(LOSS, "Hard to edit afterwards, so keep the original too")
+        count(LOSS, "Fonts that aren't installed here are replaced, which can move text a little", lambda s: s.format in OFFICE)
+        count(LOSS, "Formulas become their results", lambda s: sheet(s) and s.format in OFFICE)
+        if options.fit_columns:
+            count(SAME, "Wide sheets are turned sideways and shrunk to the width of the page", sheet)
+        count(LOSS, "Animations, sounds and videos are left out", lambda s: s.family == SLIDES)
+        count(LOSS, "The text no longer adapts to the screen", lambda s: s.format in routes.EBOOKS)
+    elif target == "txt":
+        count(LOSS, "Only the words are kept: formatting, pictures and tables are lost")
+    elif target == "md":
+        count(SAME, "Headings, lists, links and simple tables are kept")
+        count(LOSS, "Fonts, colors and page layout are lost")
+        count(SAME, "Pictures go into a folder together with the text", lambda s: s.format in OFFICE or pdf(s))
+    elif target == "html":
+        count(LOSS, "Page layout, headers and footers are lost", lambda s: s.family == TEXT and s.format in OFFICE)
+        count(SAME, "Looks close to the pages of the PDF", pdf)
+        count(LOSS, "Only the tables are kept, with their results instead of formulas", sheet)
+    elif target in ("csv", "tsv"):
+        count(LOSS, "Only the values are kept: formulas, colors and charts are lost", lambda s: s.format in OFFICE)
+        count(WARNING, "Every sheet becomes a file of its own, together in a folder", lambda s: s.count > 1)
+    elif target in ("jpg", "png", "svg"):
+        what = {SLIDES: "slide"}.get(sources[0].family, "page")
+        count(WARNING, f"Every {what} becomes a picture of its own, together in a folder", lambda s: s.count != 1)
+        count(LOSS, "The text can't be selected or edited any more", lambda s: target != "svg")
+        count(GAIN, "Stays sharp when enlarged", lambda s: target == "svg")
+    elif target in routes.EBOOKS:
+        count(GAIN, "The text adapts to the size of the screen", lambda s: s.format not in routes.EBOOKS)
+        count(LOSS, "The page layout is lost", lambda s: s.format in OFFICE or pdf(s))
+        count(LOSS, "Fonts and special layout can change a little", lambda s: s.format in routes.EBOOKS)
+    else:  # one office format to another
+        count(SAME, "Text, tables and pictures are kept", lambda s: s.format in OFFICE)
+        count(LOSS, "Complicated layouts can shift a little", lambda s: s.format in OFFICE)
+        count(LOSS, "The exact look isn't kept, only headings, lists, tables and pictures",
+              lambda s: s.format in ("html", "md", "epub", "mobi", "azw3", "fb2"))
+        count(WARNING, "Long numbers and dates may be read differently than they were meant", lambda s: s.format in ("csv", "tsv"))
+        if target == "xls":
+            count(WARNING, "Everything after row 65,536 is lost")
+    if target in ("docx", "odt", "md", "epub", "html", "txt"):
+        count(WARNING, "PDFs only store where each letter goes, so paragraphs and tables are guessed. Check the result",
+              lambda s: pdf(s) and s.has_text and target not in ("html", "txt"))
+        count(WARNING, "This PDF only has pictures of text, as scans do, so there is no text to convert",
+              lambda s: pdf(s) and not s.has_text)
+    count(LOSS, "Macros are left out", lambda s: s.macros)
+
+    parts = [fmt.name]
+    if len(sources) == 1:
+        source = sources[0]
+        if target in ("jpg", "png", "svg") and source.count > 1:
+            parts.append(f"{source.count} pictures in a folder")
+        elif target in ("csv", "tsv") and source.count > 1:
+            parts.append(f"{source.count} files in a folder")
+    if target in ("jpg", "png") and sources:
+        parts.append(f"{documents.PAGE_IMAGES[options.quality][0]} dots per inch")
+    e.result = " · ".join(parts)
+
+
 def lost_parts(target: str, sources: list[Source]) -> str:
     """What is gone for good, when it is more than quality: asked about before
     originals are replaced. '' if nothing."""
@@ -208,10 +297,19 @@ def lost_parts(target: str, sources: list[Source]) -> str:
         return "The sound and most of the quality will be gone."
     if fmt.family == AUDIO and any(s.family == VIDEO for s in sources):
         return "The picture will be gone, only the sound is kept."
-    if fmt.family == IMAGE and target not in images.ANIMATED and any(s.animated for s in sources):
+    if fmt.family in (IMAGE, PDF) and target not in images.ANIMATED and any(s.animated for s in sources):
         return "The animation will be gone, only its first frame is kept."
     if fmt.family == IMAGE and target != "pdf" and any(s.pages > 1 for s in sources):
         return "All pages but the first will be gone."
-    if target == "svg":
+    if target == "svg" and any(s.family == IMAGE for s in sources):
         return "The pictures are only redrawn as an approximation."
+    documents_ = [s for s in sources if s.family in DOCUMENTS and s.format != target]
+    if documents_:
+        if target in ("txt", "csv", "tsv"):
+            return "Only the text will be left, without any formatting." if target == "txt" else \
+                "Formulas, formatting and charts will be gone, only the values are kept."
+        if target in ("pdf", "jpg", "png", "svg", "html", "md"):
+            return "The formatting will be gone." if target == "md" else "The documents can't be edited properly any more."
+        if any(s.format == "pdf" for s in documents_):
+            return "The new documents are only a guess at the PDFs."
     return ""

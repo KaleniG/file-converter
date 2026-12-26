@@ -12,6 +12,10 @@ class ConversionError(Exception):
     """Something went wrong, with a reason to show."""
 
 
+class Unreadable(ConversionError):
+    """A file can't be opened, for a reason worth telling."""
+
+
 class Stopped(Exception):
     pass
 
@@ -44,7 +48,7 @@ class Control:
                 except ProcessLookupError:
                     pass
 
-    def run(self, command: list[str], on_line=None) -> str:
+    def run(self, command: list[str], on_line=None, cwd=None, env=None) -> str:
         """Runs a program to its end and returns its output. on_line gets each
         line of the output as it comes."""
         if self.stopped:
@@ -52,7 +56,7 @@ class Control:
         with tempfile.TemporaryFile() as errors:
             process = subprocess.Popen(
                 command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
-                start_new_session=True, env=environment(),
+                start_new_session=True, cwd=cwd, env={**environment(), **(env or {})},
             )
             with self._lock:
                 self._running.add(process)
@@ -98,6 +102,9 @@ def environment() -> dict[str, str]:
     drivers = "/run/opengl-driver/lib"  # where NixOS keeps NVIDIA's encoder
     if os.path.isdir(drivers):
         env["LD_LIBRARY_PATH"] = ":".join(filter(None, [env.get("LD_LIBRARY_PATH"), drivers]))
+    fonts = os.environ.get("FILE_CONVERTER_FONTS")  # with stand-ins for Microsoft's (package.nix)
+    if fonts:
+        env["FONTCONFIG_FILE"] = fonts
     return env
 
 

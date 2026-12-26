@@ -12,7 +12,7 @@ def table() -> dict:
         "ambiguous": sorted(formats.AMBIGUOUS_EXTS),
         "formats": {
             f.id: {"family": f.family, "targets": formats.targets_of(f.id)}
-            for f in formats.FORMATS.values() if f.id not in formats.OUTPUT_ONLY
+            for f in formats.FORMATS.values()
         },
         "names": {f.id: f.name for f in formats.FORMATS.values()},
     }

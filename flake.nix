@@ -21,8 +21,10 @@
       # programs.file-converter.enable = true;  → the app and the right-click menu
       nixosModules.default = import ./nix/module.nix;
 
-      # syntax errors, undefined names, unused imports
       checks = forAll (pkgs: {
+        tests = pkgs.callPackage ./package.nix { runTests = true; };
+
+        # syntax errors, undefined names, unused imports
         pyflakes = pkgs.runCommand "file-converter-pyflakes" { nativeBuildInputs = [ pkgs.python3Packages.pyflakes ]; } ''
           pyflakes ${./file_converter} ${./data} ${./tests}
           touch $out
