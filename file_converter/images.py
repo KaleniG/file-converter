@@ -56,6 +56,8 @@ def convert(source: Source, target: str, options: Options, out: str, work: str, 
 def _read(source: Source, link: str, target: str) -> list[str]:
     if source.format == "svg":
         return [link]
+    if source.format == "raw":
+        return ["-define", "dng:use-camera-wb=true", f"{link}[0]"]
     if source.animated and target in ANIMATED:
         return [link, "-coalesce"]
     return [f"{link}[{source.frame}]"]
@@ -90,6 +92,8 @@ def _write(source: Source, target: str, options: Options) -> list[str]:
         return ["-quality", "95", "-define", "png:exclude-chunks=date,time"]
     if target == "tiff":
         return ["-compress", "zip"]
+    if target == "psd":  # with any other type, Photoshop files with few colors come out broken
+        return ["-type", "TrueColorAlpha" if source.transparent else "TrueColor", "-compress", "RLE"]
     if target == "gif":
         return ["-layers", "optimize"] if source.animated else []
     if target == "ico":
@@ -102,27 +106,41 @@ def _prefix(target: str) -> str:
     return {"bmp": "bmp3:", "jpg": "jpeg:", "heic": "heic:", "avif": "avif:"}.get(target, f"{target}:")
 
 
-def _to_pdf(source: Source, link: str, options: Options, out: str, work: str, control: Control):
-    page = link
+def pages(source: Source, options: Options, work: str, control: Control) -> list[str]:
+    """The image as JPG or PNG files that go into a document, one for each page."""
+    link = linked(source.path, work)
+    if source.format == "svg":
+        width, height = result_size(source, "pdf", options)
+        drawn = os.path.join(work, "drawn.png")
+        control.run(["rsvg-convert", "--unlimited", "-w", str(width), "-h", str(height), "-o", drawn, link])
+        link = drawn
+    return _pages(source, link, options, work, control)
+
+
+def _pages(source: Source, link: str, options: Options, work: str, control: Control) -> list[str]:
     untouched = (source.format == "jpg" and not source.turned and not source.cmyk and options.image_size is None
                  and options.quality != SMALL)
     if untouched:  # the JPG goes in as it is, without being compressed again
-        if options.strip_metadata:
-            page = os.path.join(work, "page.jpg")
-            control.run(["exiftool", "-q", "-all=", "--icc_profile:all", "-o", page, link])
-    else:
-        photo = source.format in ("jpg", "heic", "avif", "webp") or options.quality == SMALL
-        pages = source.pages if source.pages > 1 else 1
-        for index in range(pages):
-            read = [f"{link}[{index}]"] if pages > 1 else _read(source, link, "pdf")
-            name = os.path.join(work, f"page-{index:04}.{'jpg' if photo else 'png'}")
-            quality = {SMALL: "75", BALANCED: "92", BEST: "97"}[options.quality] if photo else "95"
-            control.run(["magick", *read, *_edit(source, "pdf", options), "-quality", quality, name])
-        page = [os.path.join(work, n) for n in sorted(os.listdir(work)) if n.startswith("page-")]
+        if not options.strip_metadata:
+            return [link]
+        page = os.path.join(work, "page.jpg")
+        control.run(["exiftool", "-q", "-all=", "--icc_profile:all", "-o", page, link])
+        return [page]
+    photo = source.format in ("jpg", "heic", "avif", "webp", "raw") or options.quality == SMALL
+    count = max(1, source.pages)
+    for index in range(count):
+        read = [f"{link}[{index}]"] if count > 1 else _read(source, link, "pdf")
+        name = os.path.join(work, f"page-{index:04}.{'jpg' if photo else 'png'}")
+        quality = {SMALL: "75", BALANCED: "92", BEST: "97"}[options.quality] if photo else "95"
+        control.run(["magick", *read, *_edit(source, "pdf", options), "-quality", quality, name])
+    return [os.path.join(work, n) for n in sorted(os.listdir(work)) if n.startswith("page-")]
+
+
+def _to_pdf(source: Source, link: str, options: Options, out: str, work: str, control: Control):
     command = ["img2pdf", "--rotation=ifvalid", "-o", out]
     if options.strip_metadata:
         command.append("--nodate")
-    control.run(command + (page if isinstance(page, list) else [page]))
+    control.run(command + _pages(source, link, options, work, control))
 
 
 def _trace(source: Source, link: str, options: Options, out: str, work: str, control: Control):

@@ -12,8 +12,8 @@ from dataclasses import dataclass, field
 
 from gi.repository import Gio, GLib
 
-from . import documents, images, media
-from .formats import DOCUMENTS, FORMATS, IMAGE, VIDEO
+from . import combine, documents, images, media, ocr
+from .formats import DOCUMENTS, FORMATS, IMAGE, VIDEO, stem
 from .options import Options
 from .probe import Source
 from .tools import Control, ConversionError, Stopped
@@ -38,6 +38,7 @@ class Batch:
     output: str = NEW
     archive: str = "zip"
     folder: str | None = None  # None: beside each original
+    ocr: bool = False  # read the text in pictures instead of converting
     results: list[Result] = field(default_factory=list)
     archive_path: str = ""
 
@@ -46,14 +47,17 @@ class Batch:
         self._lock = threading.Lock()
         self._fractions: dict[int, float] = {}
         # When everything is in the format already, making it smaller is the point.
-        if self.sources and all(s.format == self.target for s in self.sources):
+        if self.sources and all(s.format == self.target for s in self.sources) or self.ocr:
             self.options.recompress = True
 
     def run(self, on_progress=lambda fraction, done: None) -> list[Result]:
         self._report = on_progress
         # FFmpeg uses every core by itself for video.
+        if self.options.combine:
+            return self._combine()
         heavy = any(s.family == VIDEO for s in self.sources) and FORMATS[self.target].family in (VIDEO, IMAGE)
-        most = 2 if any(s.family in DOCUMENTS for s in self.sources) else 4  # LibreOffice needs memory
+        # LibreOffice needs memory, and Tesseract uses several cores by itself.
+        most = 2 if self.ocr or any(s.family in DOCUMENTS for s in self.sources) else 4
         workers = 1 if heavy else max(1, min(most, (os.cpu_count() or 2) - 1))
         collected = None
         if self.output == ARCHIVE and self.sources:
@@ -72,6 +76,44 @@ class Batch:
 
     def stop(self):
         self.control.stop()
+
+    def _combine(self) -> list[Result]:
+        """All images into one document. It works for all of them, or for none."""
+        target = self.options.combine
+        first = os.path.abspath(self.sources[0].path) if self.sources else ""
+        home = self.folder or os.path.dirname(first)
+        try:
+            for source in self.sources:
+                if source.error:
+                    raise ConversionError(f"{source.name}: {source.error}")
+            with tempfile.TemporaryDirectory(prefix=".file-converter-", dir=home) as work:
+                out = os.path.join(work, f"out.{target}")
+                control = self.control.child(lambda f: self._report(f, 0))
+                combine.convert(self.sources, target, self.options, out, work, control)
+                combine.check(self.sources, target, out, control)
+                os.chmod(out, os.stat(first).st_mode & 0o666 | 0o600)
+                message = ""
+                if self.output == REPLACE:
+                    message = self._trash(dict.fromkeys(os.path.realpath(s.path) for s in self.sources))
+                path = publish(out, home, stem(first), FORMATS[target].exts[0])
+            self.results = [Result(s, "done", path, message) for s in self.sources]
+        except Stopped:
+            self.results = [Result(s, "stopped") for s in self.sources]
+        except (ConversionError, OSError) as error:
+            reason = getattr(error, "strerror", None) or str(error)
+            self.results = [Result(s, "failed", message=reason) for s in self.sources]
+        return self.results
+
+    @staticmethod
+    def _trash(paths) -> str:
+        """Moves originals to the Trash. Returns what to tell when that isn't possible."""
+        message = ""
+        for path in paths:
+            try:
+                Gio.File.new_for_path(path).trash(None)
+            except GLib.Error:
+                message = "The original was kept: there is no Trash on this disk."
+        return message
 
     def _progress(self, index: int, fraction: float):
         with self._lock:
@@ -107,7 +149,7 @@ class Batch:
         # In a hidden folder on the same disk, so the finished file moves into place in one step.
         with tempfile.TemporaryDirectory(prefix=".file-converter-", dir=folder) as work:
             out = os.path.join(work, f"out.{ext}")
-            engine = engine_for(source, self.target)
+            engine = ocr if self.ocr else engine_for(source, self.target)
             engine.convert(source, self.target, self.options, out, work, control)
             out = self._collect(out, os.path.join(work, documents.MANY))
             several = os.path.isdir(out)
@@ -120,13 +162,8 @@ class Batch:
                 raise ConversionError("The new file is empty.")
             for path in made:
                 os.chmod(path, os.stat(original).st_mode & 0o666 | 0o600)
-            message = ""
-            if self.output == REPLACE:
-                try:
-                    Gio.File.new_for_path(original).trash(None)
-                except GLib.Error:
-                    message = "The original was kept: there is no Trash on this disk."
-            name = os.path.splitext(os.path.basename(original))[0]
+            message = self._trash([original]) if self.output == REPLACE else ""
+            name = stem(original) + (" (searchable)" if self.ocr and source.format == self.target else "")
             if several:
                 return Result(source, "done", publish_folder(out, folder, f"{name} ({FORMATS[self.target].name})"), message)
             return Result(source, "done", publish(out, folder, name, ext), message)
@@ -144,8 +181,8 @@ class Batch:
 
     def _pack(self, collected: str, home: str):
         done = [r for r in self.results if r.status == "done"]
-        stem = (os.path.splitext(done[0].source.name)[0] if len(done) == 1
-                else os.path.basename(os.path.dirname(os.path.abspath(done[0].source.path))) or "Files")
+        title = (stem(done[0].source.name) if len(done) == 1
+                 else os.path.basename(os.path.dirname(os.path.abspath(done[0].source.path))) or "Files")
         names = sorted(n for n in os.listdir(collected) if not n.startswith("."))
         with tempfile.TemporaryDirectory(prefix=".file-converter-", dir=home) as work:
             packed = os.path.join(work, f"out.{self.archive}")
@@ -162,7 +199,7 @@ class Batch:
                         archive.add(os.path.join(collected, name), name)
             else:
                 self.control.run(["7zz", "a", "-bso0", "-bsp0", packed, *(os.path.join(collected, n) for n in names)])
-            self.archive_path = publish(packed, home, f"{stem} ({FORMATS[self.target].name})", self.archive)
+            self.archive_path = publish(packed, home, f"{title} ({FORMATS[self.target].name})", self.archive)
         for result in done:
             result.path = self.archive_path
 

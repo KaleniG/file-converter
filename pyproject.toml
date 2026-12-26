@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "file-converter"
-version = "0.2.0"
-description = "Convert videos, audio, images, documents and ebooks from GNOME Files"
+version = "0.3.0"
+description = "Convert nearly any file from GNOME Files"
 requires-python = ">=3.12"
-dependencies = ["PyGObject"]
+dependencies = ["PyGObject", "fonttools", "brotli", "PyYAML", "tomli-w"]
 
 [project.scripts]
 file-converter = "file_converter.main:main"

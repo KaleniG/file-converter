@@ -6,8 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from . import batch, documents, files, formats, info, media, probe, settings, tools
-from .formats import AUDIO, DOCUMENTS, EBOOK, FORMATS, IMAGE, MORE, PDF, SHEET, SLIDES, TEXT, VIDEO
+from . import batch, combine, documents, files, formats, info, media, probe, routes, settings, tools
+from .formats import AUDIO, DOCUMENTS, DATA, DRAWING, EBOOK, FONT, FORMATS, IMAGE, MODEL, MORE, PACKED, PDF, SHEET, SLIDES, TEXT, VIDEO
 from .notify import notify
 from .options import BALANCED, BEST, CODEC_CHOICES, SMALL, Options
 from .quick import outcome
@@ -42,6 +42,7 @@ class Window(Adw.ApplicationWindow):
         self.folder: str | None = None
         self.batch: batch.Batch | None = None
         self.reading = 0
+        self.was_combining = False
         self.updating = False
         self.settings = settings.load()
         self.pool = ThreadPoolExecutor(4)
@@ -93,7 +94,7 @@ class Window(Adw.ApplicationWindow):
 
     def _build_empty(self):
         page = Adw.StatusPage(icon_name="io.github.kalenig.FileConverter-symbolic", title="Convert Files",
-                              description="Drop videos, audio, images, documents or folders here", css_classes=["drop-hint"])
+                              description="Drop videos, audio, images, documents or other files here", css_classes=["drop-hint"])
         page.set_child(Gtk.Button(label="Choose Files…", action_name="win.add", halign=Gtk.Align.CENTER,
                                   css_classes=["pill", "suggested-action"]))
         return page
@@ -153,13 +154,17 @@ class Window(Adw.ApplicationWindow):
         self.fps_row = self._combo_row("Frames per Second", ["Same as the original"] + [str(r) for r in RATES[1:]])
         self.bitrate_row = self._combo_row("Sound Bitrate", ["Automatic"] + [f"{b} kbit/s" for b in BITRATES[1:]])
         self.size_row = self._combo_row("Longest Side", ["Same as the original"] + [f"{s} pixels" for s in IMAGE_SIZES[1:]])
+        self.combine_row = self._switch_row("Combine Into One Document", "A page for each image. Drag the files above into order")
+        self.document_row = self._combo_row("Kind of Document", [
+            label for ext, label in combine.DOCUMENTS if ext == "pdf" or routes.installed(routes.OFFICE)])
+        self.page_row = self._combo_row("Page Size", ["A4", "Same as the picture"])
         self.background_row = self._combo_row("Behind See-Through Areas", ["White", "Black"])
         self.fit_row = self._switch_row("Fit Columns on the Page", "Shrinks wide sheets, so no columns end up on other pages")
         self.fit_row.set_active(True)
         self.gpu_row = self._switch_row("Use the Graphics Card", "Much faster, but the file is larger")
         self.recompress_row = self._switch_row("Also Compress Files Already in This Format", "Otherwise they are skipped")
         self.strip_row = self._switch_row("Remove Metadata", "Such as location, camera, author, dates and cover art")
-        for row in (self.codec_row, self.resolution_row, self.fps_row, self.bitrate_row, self.size_row,
+        for row in (self.combine_row, self.document_row, self.page_row, self.codec_row, self.resolution_row, self.fps_row, self.bitrate_row, self.size_row,
                     self.background_row, self.fit_row, self.gpu_row, self.recompress_row, self.strip_row):
             self.more_row.add_row(row)
         self.settings_group.add(self.more_row)
@@ -222,7 +227,9 @@ class Window(Adw.ApplicationWindow):
         dialog = Gtk.FileDialog(title="Choose Files")
         listing = Gio.ListStore.new(Gtk.FileFilter)
         for name, families in (("All supported files", None), ("Videos", {VIDEO}), ("Audio", {AUDIO}), ("Images", {IMAGE}),
-                               ("Documents", {TEXT, SHEET, SLIDES, PDF}), ("Ebooks", {EBOOK})):
+                               ("Documents", {TEXT, SHEET, SLIDES, PDF}), ("Ebooks", {EBOOK}),
+                               ("Drawings", {DRAWING}), ("Fonts", {FONT}), ("3D models", {MODEL}), ("Archives", {PACKED}),
+                               ("Data files", {DATA})):
             file_filter = Gtk.FileFilter(name=name)
             for ext, fmt in formats.BY_EXT.items():
                 if families is None or FORMATS[fmt].family in families:
@@ -331,7 +338,8 @@ class Window(Adw.ApplicationWindow):
         self.files_group.set_title(family_label(families.pop(), len(sources)) if len(families) == 1
                                    else files_label(len(sources)))
         self.files_group.set_description(probe.file_size(sum(s.size for s in sources)) if len(sources) > 1 else None)
-        shown = sources if self.show_all_files or len(sources) <= SHOWN_FILES + 1 else sources[:SHOWN_FILES]
+        ordering = self._combining() and self.target is not None
+        shown = sources if self.show_all_files or ordering or len(sources) <= SHOWN_FILES + 1 else sources[:SHOWN_FILES]
         for source in shown:
             row = Adw.ActionRow(title=escape(GLib.filename_display_name(source.name)), subtitle=escape(source.describe()),
                                 title_lines=1, subtitle_lines=2, tooltip_text=GLib.filename_display_name(source.path))
@@ -340,6 +348,8 @@ class Window(Adw.ApplicationWindow):
             if source.error:
                 icon = Gtk.Image(icon_name="dialog-warning-symbolic", pixel_size=24, css_classes=["warning"])
             row.add_prefix(icon)
+            if ordering:
+                self._make_draggable(row, source)
             remove = Gtk.Button(icon_name="window-close-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat", "circular"],
                                 tooltip_text="Remove From the List")
             remove.connect("clicked", lambda _b, s=source: self._remove(s))
@@ -349,6 +359,27 @@ class Window(Adw.ApplicationWindow):
             row = Adw.ButtonRow(title=f"Show All {len(sources)}")
             row.connect("activated", self._show_all)
             self.files_list.append(row)
+
+    def _make_draggable(self, row, source):
+        """Lets a file be dragged to another place in the list."""
+        row.add_prefix(Gtk.Image(icon_name="list-drag-handle-symbolic", css_classes=["dim-label"]))
+        row.set_cursor(Gdk.Cursor.new_from_name("grab"))
+        drag = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+        drag.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_value(str(self.sources.index(source))))
+        drag.connect("drag-begin", lambda d, _drag: d.set_icon(Gtk.WidgetPaintable.new(row), 24, 24))
+        row.add_controller(drag)
+        drop = Gtk.DropTarget.new(str, Gdk.DragAction.MOVE)
+        drop.connect("drop", lambda _t, value, _x, y: self._reorder(int(value), source, y > row.get_height() / 2))
+        row.add_controller(drop)
+
+    def _reorder(self, moved: int, beside: probe.Source, after: bool) -> bool:
+        source = self.sources[moved]
+        if source is not beside:
+            self.sources.remove(source)
+            self.sources.insert(self.sources.index(beside) + after, source)
+            self._fill_files()
+            self._changed()
+        return True
 
     def _show_all(self, _row):
         self.show_all_files = True
@@ -432,10 +463,19 @@ class Window(Adw.ApplicationWindow):
             image_size=IMAGE_SIZES[self.size_row.get_selected()] if still else None,
             background=BACKGROUNDS[self.background_row.get_selected()],
             strip_metadata=self.strip_row.get_active(),
+            combine=combine.DOCUMENTS[self.document_row.get_selected()][0] if self._combining() else None,
+            page=[combine.A4, combine.PICTURE][self.page_row.get_selected()],
             fit_columns=self.fit_row.get_active(),
             gpu=self.gpu_row.get_active() and tools.has_nvenc(),
             recompress=self.recompress_row.get_active() and self.recompress_row.get_visible() or all(s.format == target for s in self.chosen_sources() if not s.error),
         )
+
+    def _can_combine(self) -> bool:
+        sources = [s for s in self.chosen_sources() if not s.error]
+        return len(sources) > 1 and all(s.family == IMAGE for s in sources)
+
+    def _combining(self) -> bool:
+        return self.combine_row.get_active() and self._can_combine()
 
     def _kind(self, target) -> tuple[bool, bool]:
         """Whether the result is made of moving pictures, and whether of still ones."""
@@ -451,10 +491,25 @@ class Window(Adw.ApplicationWindow):
         sources = [s for s in self.chosen_sources() if not s.error]
         options = self._options(target)
         video, still = self._kind(target)
+        combining = options.combine is not None
+        if combining and self.output.get_active_name() == batch.ARCHIVE:
+            self.updating = True
+            self.output.set_active_name(batch.NEW)
+            self.updating = False
+        self.output.get_toggle_by_name(batch.ARCHIVE).set_enabled(not combining)
         output = self.output.get_active_name()
+        if combining != self.was_combining:
+            self.was_combining = combining
+            self._fill_files()  # with or without handles to drag
+        self.targets_group.set_title("Convert To" if not combining else "One Document")
+        self.targets_group.set_description("All images together, in the order above. Set what it is under More Options"
+                                           if combining else None)
+        self.targets_box.set_visible(not combining)
+        self.more_button.set_visible(not combining and self.more_targets_box.get_first_child() is not None)
+        self.more_revealer.set_visible(self.more_button.get_visible())
 
         papers = [s for s in sources if s.family in DOCUMENTS and s.format != target]
-        lossless = (fmt.lossless and not video and not papers) or options.codec == "alac"
+        lossless = not combining and ((fmt.lossless and not video and not papers) or options.codec == "alac")
         self.quality.set_sensitive(not lossless)
         self.quality_row.set_visible(not papers or any(documents.has_quality(s, target) for s in papers) or still)
         copied = not still and not papers and self._all_copied(sources, target, options)
@@ -477,12 +532,16 @@ class Window(Adw.ApplicationWindow):
         self.resolution_row.set_visible(video)
         self.fps_row.set_visible(video)
         self.bitrate_row.set_visible(bool(sounds) and not lossless and target != "gif")
-        self.size_row.set_visible(still and target not in ("ico",))
-        self.background_row.set_visible(still and any(s.transparent for s in sources) and target in ("jpg", "bmp", "pdf"))
+        self.combine_row.set_visible(self._can_combine())
+        self.document_row.set_visible(combining)
+        self.page_row.set_visible(combining)
+        self.strip_row.set_visible(info.can_strip(sources))
+        self.size_row.set_visible(still and (target != "ico" or combining))
+        self.background_row.set_visible(still and any(s.transparent for s in sources) and (combining or target in ("jpg", "bmp", "pdf")))
         self.fit_row.set_visible(target == "pdf" and any(s.family == SHEET for s in sources))
         self.gpu_row.set_visible(video and tools.has_nvenc() and (options.codec_for(target) in media.NVENC_CQ))
         same = sum(1 for s in sources if s.format == target)
-        self.recompress_row.set_visible(0 < same < len(sources) and not any(s.family in DOCUMENTS for s in sources))
+        self.recompress_row.set_visible(0 < same < len(sources) and not combining and not any(s.family in DOCUMENTS for s in sources))
 
         self._fill_result(sources, options, same)
         if not self.batch:
@@ -499,13 +558,16 @@ class Window(Adw.ApplicationWindow):
         for box in (self.result_box, self.notes_box):
             while child := box.get_first_child():
                 box.remove(child)
+        if options.combine:
+            self._fill_combined(options)
+            return
         to_do = [s for s in sources if s.format != self.target or options.recompress]
         explanation = info.explain(self.target, to_do, options)
         n = len(to_do)
         result = explanation.result or FORMATS[self.target].name
         self.result_box.append(wrapped(result if n == 1 else f"{files_label(n)} · {result}", "heading"))
         if to_do:
-            name = os.path.splitext(to_do[0].name)[0]
+            name = formats.stem(to_do[0].name)
             made = f"{name}.{FORMATS[self.target].exts[0]}"
             if to_do[0].family in DOCUMENTS and to_do[0].count > 1 and self.target in ("jpg", "png", "svg", "csv", "tsv"):
                 made = f"{name} ({FORMATS[self.target].name})"  # a folder
@@ -519,6 +581,16 @@ class Window(Adw.ApplicationWindow):
         broken = sum(1 for s in self.chosen_sources() if s.error)
         if broken:
             self.notes_box.append(change_line(info.WARNING, f"{files_label(broken)} can't be read"))
+        self.notes_box.set_visible(self.notes_box.get_first_child() is not None)
+
+    def _fill_combined(self, options):
+        sources = self.chosen_sources()
+        explanation = info.explain_combined(sources, options)
+        made = f"{formats.stem(sources[0].name)}.{options.combine}"
+        self.result_box.append(wrapped(explanation.result, "heading"))
+        self.result_box.append(wrapped(f"{files_label(len(sources))} → {GLib.filename_display_name(made)}", "dim-label", "caption"))
+        for text in explanation.warnings:
+            self.notes_box.append(change_line(info.WARNING, text))
         self.notes_box.set_visible(self.notes_box.get_first_child() is not None)
 
     def _choose_folder(self):
@@ -536,7 +608,8 @@ class Window(Adw.ApplicationWindow):
     # ── Converting ────────────────────────────────────────────────────────
     def _ask_and_start(self):
         sources = self.chosen_sources()
-        lost = info.lost_parts(self.target, [s for s in sources if not s.error])
+        combining = self._combining()
+        lost = "" if combining else info.lost_parts(self.target, [s for s in sources if not s.error])
         if self.output.get_active_name() != batch.REPLACE or not lost:
             self._start()
             return
@@ -559,7 +632,8 @@ class Window(Adw.ApplicationWindow):
         )
         self.toolbar.set_reveal_bottom_bars(False)
         self.add_button.set_visible(False)
-        self.progress_page.set_title(f"Converting to {FORMATS[self.target].name}")
+        self.shown_target = self.batch.options.combine or self.target
+        self.progress_page.set_title(f"Converting to {FORMATS[self.shown_target].name}")
         self._progress(0, 0)
         self.stack.set_visible_child_name("progress")
         work = self.batch
@@ -576,7 +650,8 @@ class Window(Adw.ApplicationWindow):
     def _progress(self, fraction, done):
         total = len(self.batch.sources) if self.batch else 0
         self.progress_bar.set_fraction(fraction)
-        self.progress_bar.set_text(f"{done} of {files_label(total)}" if total > 1 else f"{fraction:.0%}")
+        combining = self.batch and self.batch.options.combine
+        self.progress_bar.set_text(f"{done} of {files_label(total)}" if total > 1 and not combining else f"{fraction:.0%}")
 
     def _finished(self, results):
         self.batch = None
@@ -584,7 +659,7 @@ class Window(Adw.ApplicationWindow):
         self.results = results
         failed = [r for r in results if r.status == "failed"]
         done = [r for r in results if r.status == "done"]
-        title, text = outcome(results, self.target)
+        title, text = outcome(results, self.shown_target)
         if failed:
             title = f"Couldn't convert {files_label(len(failed))}"
             text = f"{files_label(len(done))} converted." if done else ""
@@ -611,6 +686,7 @@ class Window(Adw.ApplicationWindow):
     def _start_over(self):
         self.sources, self.group, self.target, self.show_all_files = [], None, None, False
         self.output.set_active_name(batch.NEW)
+        self.combine_row.set_active(False)
         self._refresh()
 
     def _closing(self, _window):

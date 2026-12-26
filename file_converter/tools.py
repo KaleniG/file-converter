@@ -93,8 +93,8 @@ def reason(errors: str, program: str) -> str:
             return "The disk is full."
     if not lines:
         return f"{os.path.basename(program)} failed without saying why."
-    # FFmpeg starts with the cause, others end with it.
-    return lines[0 if program == "ffmpeg" else -1][:300]
+    # These start with the cause, others end with it.
+    return lines[0 if program in ("ffmpeg", "bsdtar") else -1][:300]
 
 
 def environment() -> dict[str, str]:

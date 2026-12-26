@@ -10,13 +10,15 @@ from . import routes
 
 VIDEO, AUDIO, IMAGE = "video", "audio", "image"
 TEXT, SHEET, SLIDES, PDF, EBOOK = "text", "sheet", "slides", "pdf", "ebook"
+DRAWING, FONT, MODEL, PACKED, DATA = "drawing", "font", "model", "packed", "data"
 FAMILIES = {
     VIDEO: ("video", "videos"), AUDIO: ("audio file", "audio files"), IMAGE: ("image", "images"),
     TEXT: ("document", "documents"), SHEET: ("spreadsheet", "spreadsheets"), SLIDES: ("presentation", "presentations"),
-    PDF: ("PDF", "PDFs"), EBOOK: ("ebook", "ebooks"),
+    PDF: ("PDF", "PDFs"), EBOOK: ("ebook", "ebooks"), DRAWING: ("drawing", "drawings"), FONT: ("font", "fonts"),
+    MODEL: ("3D model", "3D models"), PACKED: ("archive", "archives"), DATA: ("data file", "data files"),
 }
 # Those that routes.py and documents.py take care of.
-DOCUMENTS = {TEXT, SHEET, SLIDES, PDF, EBOOK}
+DOCUMENTS = {TEXT, SHEET, SLIDES, PDF, EBOOK, DRAWING, FONT, MODEL, PACKED, DATA}
 
 # Where a target is offered. A mixed selection gets the least easy place of its files.
 QUICK, WINDOW, MORE = 0, 1, 2  # the right-click menu, the window, "More formats"
@@ -138,6 +140,67 @@ FORMATS = {f.id: f for f in (
     _f("azw3", "AZW3", EBOOK, "Kindle ebook (AZW3)", "Amazon's newer Kindle format, with better layout than MOBI.",
        "Kindles, copied over with a cable"),
     _f("fb2", "FB2", EBOOK, "FictionBook ebook", "A simple format that is common in Eastern Europe.", "Some ebook apps"),
+    _f("pages", "Pages", TEXT, "Apple Pages document", "", "", "pages"),
+    _f("xps", "XPS", TEXT, "XPS document", "", "", "xps oxps"),
+    _f("numbers", "Numbers", SHEET, "Apple Numbers spreadsheet", "", "", "numbers"),
+    _f("key", "Keynote", SLIDES, "Apple Keynote presentation", "", "", "key"),
+    # ── Drawings ──
+    _f("dxf", "DXF", DRAWING, "DXF drawing", "The open exchange format for technical drawings.", "AutoCAD, FreeCAD, "
+       "laser cutters and other CAD software"),
+    _f("odg", "ODG", DRAWING, "OpenDocument drawing", "The open standard for drawings, used by LibreOffice Draw.",
+       "Editing in LibreOffice Draw", "odg otg fodg"),
+    _f("dwg", "DWG", DRAWING, "AutoCAD drawing", "", ""),
+    _f("ai", "Illustrator", DRAWING, "Adobe Illustrator drawing", "", "", "ai"),
+    _f("eps", "EPS", DRAWING, "PostScript drawing", "", "", "eps epsf ps"),
+    _f("cdr", "CorelDRAW", DRAWING, "CorelDRAW drawing", "", "", "cdr cmx"),
+    _f("vsd", "Visio", DRAWING, "Microsoft Visio drawing", "", "", "vsd vsdx vsdm vstx"),
+    _f("pub", "Publisher", DRAWING, "Microsoft Publisher document", "", "", "pub"),
+    _f("emf", "Metafile", DRAWING, "Windows metafile", "", "", "emf wmf"),
+    # ── Fonts ──
+    _f("ttf", "TTF", FONT, "TrueType font", "The most common font format, for every computer and phone.",
+       "Installing on Windows, Mac and Linux"),
+    _f("woff2", "WOFF2", FONT, "Web font (WOFF2)", "The font packed as small as possible for websites. Every current "
+       "browser reads it.", "Websites"),
+    _f("otf", "OTF", FONT, "OpenType font", "Like TTF, with smoother curves that designers prefer.", "Design and printing"),
+    _f("woff", "WOFF", FONT, "Web font (WOFF)", "The older packed format for websites, larger than WOFF2.", "Websites for "
+       "very old browsers"),
+    _f("ttc", "Font collection", FONT, "Font collection", "", "", "ttc otc"),
+    # ── 3D models ──
+    _f("stl", "STL", MODEL, "STL model", "Only the shape, as triangles. Every 3D printer program reads it.", "3D printing"),
+    _f("obj", "OBJ", MODEL, "OBJ model", "An old, simple format that nearly every 3D program reads. Colors are in a second "
+       "file.", "Moving models between 3D programs"),
+    _f("glb", "GLB", MODEL, "glTF model in one file (GLB)", "The modern standard, with materials, textures and animations in "
+       "one file.", "Websites, games and Blender"),
+    _f("ply", "PLY", MODEL, "PLY model", "Shapes with a color for each point.", "3D scans"),
+    _f("gltf", "glTF", MODEL, "glTF model", "Like GLB, with readable text and separate files.", "Developers of websites and games"),
+    _f("dae", "DAE", MODEL, "Collada model", "An older exchange format.", "Older 3D software"),
+    _f("3mf", "3MF", MODEL, "3MF model", "The successor of STL, with units and colors.", "Newer 3D printer software"),
+    _f("fbx", "FBX", MODEL, "FBX model", "Autodesk's exchange format, with animations.", "Unity, Unreal and Maya"),
+    _f("3ds", "3DS", MODEL, "3D Studio model", "", "", "3ds"),
+    _f("x3d", "X3D", MODEL, "X3D model", "", "", "x3d"),
+    # ── Archives ──
+    _f("zip", "ZIP", PACKED, "ZIP archive", "Opens on every computer without extra programs.", "Sending files to anyone"),
+    _f("7z", "7z", PACKED, "7-Zip archive", "Usually the smallest. Windows and Mac may need a program to open it.",
+       "Saving space"),
+    _f("tar.gz", "tar.gz", PACKED, "Compressed tar archive", "The usual archive on Linux. Keeps permissions and links.",
+       "Linux and source code", "tar.gz tgz"),
+    _f("tar.xz", "tar.xz", PACKED, "Compressed tar archive (xz)", "Smaller than tar.gz, but slow to make.", "Linux downloads",
+       "tar.xz txz"),
+    _f("tar.zst", "tar.zst", PACKED, "Compressed tar archive (Zstandard)", "Very fast, and smaller than tar.gz.",
+       "Backups on current Linux systems", "tar.zst tzst"),
+    _f("tar.bz2", "tar.bz2", PACKED, "Compressed tar archive (bzip2)", "Between tar.gz and tar.xz in size, and slow.",
+       "Older Linux systems", "tar.bz2 tbz2 tbz"),
+    _f("tar", "tar", PACKED, "tar archive", "", "", "tar"),
+    _f("rar", "RAR", PACKED, "RAR archive", "", "", "rar"),
+    # ── Data ──
+    _f("json", "JSON", DATA, "JSON data", "The most common format between programs and on the web.", "Programs and web services"),
+    _f("yaml", "YAML", DATA, "YAML data", "Easy to read and write by hand.", "Settings files", "yaml yml"),
+    _f("toml", "TOML", DATA, "TOML data", "Simple settings with clear types.", "Settings files, as in Python and Rust"),
+    _f("xml", "XML", DATA, "XML data", "An older format with tags, still common in offices and industry.", "Older systems that ask for it"),
+    # ── More images ──
+    _f("psd", "PSD", IMAGE, "Photoshop image", "Adobe Photoshop's format. The picture becomes a single layer.",
+       "Editing in Photoshop, GIMP or Photopea", "psd psb", lossless=True),
+    _f("raw", "Camera RAW", IMAGE, "Camera RAW photo", "", "", "cr2 cr3 crw nef nrw arw raf orf rw2 dng pef srw"),
     _f("other-image", "Image", IMAGE, "Image", "", "", "tga qoi ppm pgm pbm pnm dds"),
 )}
 
@@ -155,7 +218,7 @@ TARGETS = {
     IMAGE: {
         QUICK: ["jpg", "png", "webp", "pdf"],
         WINDOW: ["avif", "heic", "svg"],
-        MORE: ["jxl", "tiff", "bmp", "ico", "gif"],
+        MORE: ["jxl", "tiff", "bmp", "ico", "gif", "psd"],
     },
     TEXT: {
         QUICK: ["pdf", "docx"],
@@ -182,9 +245,35 @@ TARGETS = {
         WINDOW: ["mobi", "azw3", "docx"],
         MORE: ["fb2", "txt"],
     },
+    DRAWING: {
+        QUICK: ["pdf", "png"],
+        WINDOW: ["svg", "jpg"],
+        MORE: ["dxf", "odg"],
+    },
+    FONT: {
+        QUICK: ["ttf", "woff2"],
+        WINDOW: ["otf", "woff"],
+        MORE: [],
+    },
+    MODEL: {
+        QUICK: ["stl", "obj", "glb"],
+        WINDOW: ["ply", "gltf"],
+        MORE: ["dae", "3mf", "fbx"],
+    },
+    PACKED: {
+        QUICK: ["zip", "7z"],
+        WINDOW: ["tar.gz", "tar.xz"],
+        MORE: ["tar.zst", "tar.bz2"],
+    },
+    DATA: {
+        QUICK: ["json", "csv"],
+        WINDOW: ["yaml", "toml", "xml"],
+        MORE: [],
+    },
 }
 # Targets of one format only, besides those of its family.
-EXTRA_TARGETS = {"gif": {WINDOW: ["mp4", "webm"]}}
+_TABLE_DATA = {WINDOW: ["json"], MORE: ["yaml", "toml", "xml"]}
+EXTRA_TARGETS = {"gif": {WINDOW: ["mp4", "webm"]}, "csv": _TABLE_DATA, "tsv": _TABLE_DATA}
 
 BY_EXT = {ext: f.id for f in FORMATS.values() for ext in f.exts}
 
@@ -192,8 +281,21 @@ BY_EXT = {ext: f.id for f in FORMATS.values() for ext in f.exts}
 AMBIGUOUS_EXTS = {"ts", "mts"}
 
 
+def split(path: str) -> tuple[str, str]:
+    """Like os.path.splitext, but keeps .tar.gz and friends together."""
+    stem, ext = os.path.splitext(path)
+    if ext and stem.lower().endswith(".tar") and os.path.basename(stem).lower() != ".tar":
+        return stem[:-4], stem[-4:] + ext
+    return stem, ext
+
+
 def extension(path: str) -> str:
-    return os.path.splitext(path)[1].lstrip(".").lower()
+    return split(path)[1].lstrip(".").lower()
+
+
+def stem(path: str) -> str:
+    """The name of a file without its folder and extension."""
+    return split(os.path.basename(path))[0]
 
 
 def format_of(path: str) -> Format | None:

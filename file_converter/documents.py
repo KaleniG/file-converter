@@ -1,18 +1,18 @@
-"""Documents, spreadsheets, presentations, PDFs and ebooks. Follows routes.py,
-one program after the other."""
+"""Documents, drawings, ebooks, fonts, 3D models, archives and data: everything but
+media and pictures. Follows routes.py, one program after the other."""
 
-import csv
 import html
 import json
 import os
 import re
 import shutil
+import sys
 import zipfile
 from xml.etree import ElementTree
 
-from . import routes
+from . import data, formats, routes
 from .options import BALANCED, BEST, SMALL, Options
-from .probe import Source, probe
+from .probe import LOCKED, Source, probe
 from .tools import Control, ConversionError, linked
 
 # Conversions with several files as their result put them in this folder.
@@ -27,7 +27,7 @@ PAGE_IMAGES = {SMALL: (100, 75), BALANCED: (200, 88), BEST: (300, 95)}  # dots p
 OFFICE_FILTERS = {
     "docx": "MS Word 2007 XML", "doc": "MS Word 97", "odt": "writer8", "rtf": "Rich Text Format",
     "xlsx": "Calc MS Excel 2007 XML", "xls": "MS Excel 97", "ods": "calc8", "html": "HTML (StarCalc)",
-    "pptx": "Impress MS PowerPoint 2007 XML", "ppt": "MS PowerPoint 97", "odp": "impress8",
+    "odg": "draw8", "pptx": "Impress MS PowerPoint 2007 XML", "ppt": "MS PowerPoint 97", "odp": "impress8",
     # separator, quote, UTF-8, first line, ..., values as shown, ..., every sheet
     "csv": "Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,false,false,false,-1",
     "tsv": "Text - txt - csv (StarCalc):9,34,76,1,,0,false,true,false,false,false,-1",
@@ -47,10 +47,17 @@ h1, h2, h3 { line-height: 1.2; break-after: avoid; }
 """
 
 
+# What Assimp calls the formats: the binary kinds, which are smaller.
+MODEL_FORMATS = {"stl": "stlb", "obj": "obj", "glb": "glb2", "gltf": "gltf2", "ply": "plyb", "dae": "collada",
+                 "3mf": "3mf", "fbx": "fbx"}
+# Those that only know shapes. Others could need a file for their materials.
+PLAIN_MODELS = {"stl", "ply"}
+
+
 def has_quality(source: Source, target: str) -> bool:
     """Whether the quality makes a difference."""
     steps = routes.route(source.format, target)
-    return any(step == (routes.OFFICE, "pdf") for step in steps) or target in ("jpg", "png") or (
+    return any(step == (routes.OFFICE, "pdf") for step in steps) and target in ("pdf", "jpg", "png") or target in ("jpg", "png") or (
         target == "pdf" and any(tool == routes.WEASYPRINT for tool, _ in steps) and source.format != "txt")
 
 
@@ -85,7 +92,7 @@ class Step:
         self.source, self.path, self.format, self.target = source, path, fmt, target
         self.options, self.folder, self.many, self.control = options, folder, many, control
         self.home = os.path.dirname(os.path.abspath(source.path))
-        self.title = os.path.splitext(source.name)[0]
+        self.title = formats.stem(source.name)
 
     def made(self, name=None) -> str:
         return os.path.join(self.folder, name or f"out.{self.target}")
@@ -101,7 +108,8 @@ class Step:
             _fit_columns(path)
             reading = []
         if self.target == "pdf":
-            kind = "calc" if self.format in routes.SHEETS else "impress" if self.format in routes.SLIDES else "writer"
+            kind = ("calc" if self.format in routes.SHEETS else "impress" if self.format in routes.SLIDES
+                    else "draw" if self.format in routes.DRAWINGS else "writer")
             settings = {k: {"type": "boolean" if isinstance(v, bool) else "long", "value": str(v).lower()}
                         for k, v in PDF_IMAGES[self.options.quality].items()}
             return self._office_run(path, "pdf", f"{kind}_pdf_Export:{json.dumps(settings)}", reading)
@@ -111,21 +119,15 @@ class Step:
         return made
 
     def _office_run(self, path, ext, filter_, reading):
-        folder = os.path.join(self.folder, f"office-{ext}")
-        self.control.run([
-            "soffice", f"-env:UserInstallation=file://{self.folder}/profile", "--headless", "--norestore", "--nolockcheck",
-            *reading, "--convert-to", f"{ext}:{filter_}", "--outdir", folder, path,
-        ], env={"HOME": self.folder, "SAL_USE_VCLPLUGIN": "svp"})
-        files = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
-        if not files:
-            raise ConversionError("LibreOffice can't open this file. It may be damaged or protected by a password.")
+        made = office(path, ext, self.folder, self.control, filter_, reading)
+        folder, files = os.path.dirname(made), sorted(os.listdir(os.path.dirname(made)))
         if ext in ("csv", "tsv"):  # one file for each sheet: in-Sheet1.csv
             os.mkdir(self.many)
             stem = os.path.splitext(os.path.basename(path))[0] + "-"
             for name in files:
                 shutil.move(os.path.join(folder, name), os.path.join(self.many, name.removeprefix(stem)))
             return None
-        return os.path.join(folder, files[0])
+        return made
 
     # ── Pandoc ────────────────────────────────────────────────────────────
     def pandoc(self):
@@ -212,12 +214,106 @@ class Step:
         })
         return self.made()
 
+    # ── Drawings ──────────────────────────────────────────────────────────
+    def ghostscript(self):
+        with open(self.path, "rb") as file:
+            if file.read(5) == b"%PDF-":  # newer Illustrator files are PDFs already
+                shutil.copyfile(self.path, self.made())
+                return self.made()
+        self.control.run(["gs", "-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-dEPSCrop", "-sDEVICE=pdfwrite",
+                          "-o", self.made(), self.path])
+        return self.made()
+
+    def xps(self):
+        self.control.run(["xpstopdf", self.path, self.made()])
+        return self.made()
+
+    def dwg(self):
+        try:
+            self.control.run(["dwg2dxf", "-y", "-o", self.made(), self.path])
+        except ConversionError:
+            # It also fails over single odd objects, with the rest of the drawing written.
+            if not os.path.exists(self.made()) or os.path.getsize(self.made()) < 1000:
+                raise ConversionError("LibreDWG can't read this drawing.") from None
+        return self.made()
+
+    # ── Fonts ─────────────────────────────────────────────────────────────
+    def fonts(self):
+        self.control.run([*FONT_TOOL, "convert", self.path, self.made(), self.target], env=python_path())
+        return self.made()
+
+    # ── 3D models ─────────────────────────────────────────────────────────
+    def assimp(self):
+        os.mkdir(self.many)
+        kind = MODEL_FORMATS[self.target]
+        if self.target == "obj" and self.source.format in PLAIN_MODELS:
+            kind = "objnomtl"
+        # From where it is, since materials and textures can be in files beside it.
+        command = ["assimp", "export", os.path.abspath(self.source.path), os.path.join(self.many, f"{self.title}.{self.target}"),
+                   f"-f{kind}"]
+        if self.target in ("glb", "fbx"):
+            command.append("-embtex")
+        lines = []
+        try:
+            self.control.run(command, lines.append)
+        except ConversionError as error:
+            reasons = [line.partition("ERROR:")[2].strip() for line in lines if "ERROR:" in line]
+            raise ConversionError(reasons[-1] if reasons else str(error)) from error
+        return None
+
+    # ── Archives ──────────────────────────────────────────────────────────
+    def archiver(self):
+        inside = self.made("inside")
+        os.mkdir(inside)
+        try:
+            self.control.run(["bsdtar", "-xf", self.path, "-C", inside])
+        except ConversionError as error:
+            if any(word in str(error).lower() for word in ("passphrase", "encrypt", "password")):
+                raise ConversionError(LOCKED) from error
+            raise
+        names = [f"./{name}" for name in sorted(os.listdir(inside))]
+        if not names:
+            raise ConversionError("This archive is empty.")
+        if self.target == "7z":
+            self.control.run(["7zz", "a", "-bso0", "-bsp0", "-snl", self.made(), *names], cwd=inside)
+        else:
+            self.control.run(["bsdtar", "-a", "-cf", self.made(), "-s", r"|^\./||", *names], cwd=inside)
+        return self.made()
+
+    # ── Data ──────────────────────────────────────────────────────────────
+    def data(self):
+        value = data.read(read_text(self.path), self.format)
+        with open(self.made(), "w", newline="") as file:
+            file.write(data.write(value, self.target))
+        return self.made()
+
     # ── Plain text ────────────────────────────────────────────────────────
     def text(self):
         with open(self.made(), "w") as file:
             file.write(f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>{html.escape(self.title)}</title></head>'
                        f'<body><pre class="plain">{html.escape(read_text(self.path))}</pre></body></html>')
         return self.made()
+
+
+FONT_TOOL = [sys.executable, "-m", "file_converter.fonts"]
+
+
+def python_path() -> dict[str, str]:
+    """For Python programs of the app's own: where it found its libraries."""
+    return {"PYTHONPATH": ":".join(p for p in sys.path if p)}
+
+
+def office(path: str, ext: str, folder: str, control: Control, filter_: str = "", reading: list[str] = ()) -> str:
+    """Converts with LibreOffice, in a folder for this alone. Returns the (first) file it made."""
+    out = os.path.join(folder, f"office-{ext}")
+    control.run([
+        "soffice", f"-env:UserInstallation=file://{folder}/profile", "--headless", "--norestore", "--nolockcheck",
+        *reading, "--convert-to", f"{ext}:{filter_ or OFFICE_FILTERS[ext]}", "--outdir", out, path,
+    ], env={"HOME": folder, "SAL_USE_VCLPLUGIN": "svp"})
+    files = sorted(os.listdir(out)) if os.path.isdir(out) else []
+    if not files:
+        raise ConversionError("LibreOffice can't open this file. It may be damaged or protected by a password.")
+    return os.path.join(out, files[0])
 
 
 def read_text(path: str) -> str:
@@ -239,12 +335,7 @@ def _clean_csv(path: str, folder: str, title: str) -> tuple[str, str]:
     copy = os.path.join(folder, (re.sub(r"[^\w .-]", "_", title).strip(" .")[:31] or "Sheet") + ".csv")
     with open(copy, "w", encoding="utf-8", newline="") as file:
         file.write(text)
-    if path.lower().endswith((".tsv", ".tab")):
-        return copy, "\t"
-    try:
-        return copy, csv.Sniffer().sniff(text[:20000], delimiters=",;\t|").delimiter
-    except csv.Error:
-        return copy, ";" if text.count(";") > text.count(",") else ","
+    return copy, "\t" if path.lower().endswith((".tsv", ".tab")) else data.separator(text)
 
 
 def _fit_columns(path: str):
@@ -327,7 +418,8 @@ def check(source: Source, target: str, out: str, control: Control):
     """Reads a finished file back, before anything is replaced."""
     if target in ("txt", "md", "csv", "tsv") and not read_text(out).strip():
         raise ConversionError("There is no text in this file." if target in ("txt", "md") else "This sheet is empty.")
-    if target in ("jpg", "png", "svg"):
+    if target in ("jpg", "png", "svg") or target in routes.MODELS:
         return  # looked at as they were made
-    if probe(out, control).error:
+    made = probe(out, control)
+    if made.error or formats.FORMATS[target].family == formats.PACKED and source.count > made.count:
         raise ConversionError("The new file can't be read back.")

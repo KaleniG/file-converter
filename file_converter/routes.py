@@ -6,6 +6,8 @@ import shutil
 
 OFFICE, PANDOC, WEASYPRINT, PDF2DOCX, POPPLER, CALIBRE, TEXT = (
     "office", "pandoc", "weasyprint", "pdf2docx", "poppler", "calibre", "text")
+GHOSTSCRIPT, XPS, DWG, FONTS, ASSIMP, ARCHIVER, DATA = (
+    "ghostscript", "xps", "dwg", "fonts", "assimp", "archiver", "data")
 
 # What each is called, and the command it needs ("" for none).
 TOOLS = {
@@ -16,18 +18,39 @@ TOOLS = {
     POPPLER: ("Poppler", "pdftotext"),
     CALIBRE: ("Calibre", "ebook-convert"),
     TEXT: ("", ""),
+    GHOSTSCRIPT: ("Ghostscript", "gs"),
+    XPS: ("libgxps", "xpstopdf"),
+    DWG: ("LibreDWG", "dwg2dxf"),
+    FONTS: ("fontTools", ""),
+    ASSIMP: ("Assimp", "assimp"),
+    ARCHIVER: ("libarchive", "bsdtar"),
+    DATA: ("", ""),
 }
 
-TEXTS = {"docx", "doc", "odt", "rtf", "md", "html", "txt"}
-SHEETS = {"xlsx", "xls", "ods", "csv", "tsv"}
-SLIDES = {"pptx", "ppt", "odp"}
+TEXTS = {"docx", "doc", "odt", "rtf", "md", "html", "txt", "pages"}
+SHEETS = {"xlsx", "xls", "ods", "csv", "tsv", "numbers"}
+SLIDES = {"pptx", "ppt", "odp", "key"}
 EBOOKS = {"epub", "mobi", "azw3", "fb2"}
-READABLE = TEXTS | SHEETS | SLIDES | EBOOKS | {"pdf"}
+DRAWINGS = {"ai", "eps", "vsd", "pub", "cdr", "dwg", "dxf", "odg", "emf"}
+FONT_FILES = {"ttf", "otf", "woff", "woff2", "ttc"}
+MODELS = {"stl", "obj", "glb", "gltf", "ply", "dae", "3mf", "fbx", "3ds", "x3d"}
+ARCHIVES = {"zip", "7z", "tar.gz", "tar.xz", "tar.zst", "tar.bz2", "tar", "rar"}
+DATA_FILES = {"json", "yaml", "toml", "xml"}
 
 Step = tuple[str, str]  # (program, the format it makes)
 
 
 def route(source: str, target: str) -> list[Step]:
+    """Raises KeyError when there is no way."""
+    if source in DATA_FILES or source in ("csv", "tsv") and target in DATA_FILES:
+        return [(DATA, target)]
+    if source in DRAWINGS:
+        return _from_drawing(source, target)
+    if source == "xps":
+        return [(XPS, "pdf")] + ([] if target == "pdf" else route("pdf", target))
+    for files, tool in ((FONT_FILES, FONTS), (MODELS, ASSIMP), (ARCHIVES, ARCHIVER)):
+        if source in files:
+            return [(tool, target)]
     if source in TEXTS:
         return _from_text(source, target)
     if source in SLIDES and target in ("jpg", "png"):
@@ -42,16 +65,35 @@ def route(source: str, target: str) -> list[Step]:
             "odt": [(PDF2DOCX, "docx"), (OFFICE, "odt")],
             "md": [(PDF2DOCX, "docx"), (PANDOC, "md")],
             "epub": [(CALIBRE, "epub")],
-        }.get(target, [(POPPLER, target)])
+        }.get(target) or _from_pages(target)
     raise KeyError(source)
+
+
+def _from_pages(target: str) -> list[Step]:
+    if target not in ("txt", "html", "jpg", "png", "svg"):
+        raise KeyError(target)
+    return [(POPPLER, target)]
+
+
+def _from_drawing(source: str, target: str) -> list[Step]:
+    if source == "dwg":
+        if target == "dxf":
+            return [(DWG, "dxf")]
+        return [(DWG, "dxf")] + _from_drawing("dxf", target)
+    if target == "odg" and source not in ("ai", "eps"):
+        return [(OFFICE, "odg")]
+    if target not in ("pdf", "png", "jpg", "svg"):
+        raise KeyError(target)
+    pdf = (GHOSTSCRIPT if source in ("ai", "eps") else OFFICE, "pdf")
+    return [pdf] if target == "pdf" else [pdf, (POPPLER, target)]
 
 
 def _from_text(source: str, target: str) -> list[Step]:
     steps: list[Step] = []
-    if source in ("docx", "doc", "odt", "rtf"):
+    if source in ("docx", "doc", "odt", "rtf", "pages"):
         if target in ("pdf", "docx", "odt", "rtf", "doc"):
             return [(OFFICE, target)]
-        if source in ("doc", "rtf"):  # Pandoc can't read DOC, and reads RTF badly
+        if source in ("doc", "rtf", "pages"):  # Pandoc can't read DOC, and reads RTF badly
             steps = [(OFFICE, "docx")]
         return steps + [(PANDOC, target)]
     if source == "txt":
@@ -72,8 +114,11 @@ def installed(tool: str) -> bool:
 
 
 def possible(source: str, target: str) -> bool:
-    """Whether every program on the way is installed."""
-    return all(installed(tool) for tool, _ in route(source, target))
+    """Whether there is a way, with every program on it installed."""
+    try:
+        return all(installed(tool) for tool, _ in route(source, target))
+    except KeyError:
+        return False
 
 
 def names(source: str, target: str) -> list[str]:

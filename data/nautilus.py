@@ -17,8 +17,14 @@ QUICK = 0
 SEARCH_SECONDS = 0.1
 
 
+def extension(name):
+    """Keeps tar.gz and friends together."""
+    stem, ext = os.path.splitext(name.lower())
+    return (".tar" + ext if ext and stem.endswith(".tar") and stem != ".tar" else ext)[1:]
+
+
 def format_of(name):
-    return EXTENSIONS.get(os.path.splitext(name)[1][1:].lower())
+    return EXTENSIONS.get(extension(name))
 
 
 def has_files(folder, deadline):
@@ -87,8 +93,7 @@ class FileConverter(GObject.GObject, Nautilus.MenuProvider):
                 fmt = format_of(file.get_name())
                 if fmt is None:
                     return []
-                ext = os.path.splitext(file.get_name())[1][1:].lower()
-                if ext in TABLE["ambiguous"] and not (file.get_mime_type() or "").startswith("video/"):
+                if extension(file.get_name()) in TABLE["ambiguous"] and not (file.get_mime_type() or "").startswith("video/"):
                     return []
                 formats.append(fmt)
             paths.append(path)
@@ -107,6 +112,8 @@ class FileConverter(GObject.GObject, Nautilus.MenuProvider):
             if tier == QUICK and any(f != target for f in formats):
                 menu.append_item(self.item(TABLE["names"][target], ["--files-from-stdin", "--quick", target], paths))
         menu.append_item(self.item("More…", ["--files-from-stdin"], paths))
+        if all(f in TABLE["ocr"] for f in formats):
+            menu.append_item(self.item("Extract Text (OCR)…", ["--files-from-stdin", "--ocr"], paths))
         return [top]
 
     def item(self, label, arguments, paths):

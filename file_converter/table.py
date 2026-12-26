@@ -3,7 +3,7 @@ is built, so Files doesn't have to load the app."""
 
 import json
 
-from . import formats
+from . import formats, ocr
 
 
 def table() -> dict:
@@ -14,6 +14,7 @@ def table() -> dict:
             f.id: {"family": f.family, "targets": formats.targets_of(f.id)}
             for f in formats.FORMATS.values()
         },
+        "ocr": sorted(ocr.READABLE) if ocr.installed() else [],
         "names": {f.id: f.name for f in formats.FORMATS.values()},
     }
 

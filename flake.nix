@@ -33,7 +33,9 @@
 
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
-          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.default ];
+          # with the programs it runs, for the tests
+          inputsFrom = [ self.checks.${pkgs.stdenv.hostPlatform.system}.tests ];
+          inherit (self.checks.${pkgs.stdenv.hostPlatform.system}.tests) FILE_CONVERTER_FONTS;
         };
       });
     };

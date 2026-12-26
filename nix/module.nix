@@ -20,6 +20,7 @@ in
         withLibreOffice = cfg.libreoffice.enable;
         withCalibre = cfg.calibre.enable;
         withPdf2docx = cfg.pdf2docx.enable;
+        withOcr = cfg.ocr.enable;
       };
       defaultText = lib.literalExpression "pkgs.callPackage ./package.nix { ... }";
       description = "The File Converter package to install.";
@@ -30,6 +31,7 @@ in
     libreoffice.enable = engine "LibreOffice (1.8 GB): Word, Excel, PowerPoint and OpenDocument files";
     calibre.enable = engine "Calibre (0.3 GB): ebooks";
     pdf2docx.enable = engine "pdf2docx (1.4 GB): PDF to Word, ODT and Markdown";
+    ocr.enable = engine "OCRmyPDF and Tesseract (0.2 GB): reading the text in pictures";
   };
 
   config = lib.mkIf cfg.enable {

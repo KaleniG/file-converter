@@ -9,7 +9,7 @@ import zipfile
 from dataclasses import dataclass, field
 
 from . import formats
-from .formats import AUDIO, DOCUMENTS, IMAGE, PDF, VIDEO
+from .formats import AUDIO, DATA, DOCUMENTS, DRAWING, FONT, IMAGE, MODEL, PACKED, PDF, VIDEO
 from .tools import Control, ConversionError, Unreadable, linked
 
 LOSSLESS_AUDIO = {"flac", "alac", "ape", "wavpack", "tta", "mlp", "truehd"}
@@ -75,6 +75,9 @@ class Source:
     count: int = 0  # pages, sheets or slides, 0 when unknown
     has_text: bool = True
     macros: bool = False
+    details: str = ""  # shown in the list
+    variable: bool = False  # a variable font
+    outlines: str = ""  # of a font: quadratic or cubic
 
     @property
     def name(self) -> str:
@@ -91,8 +94,10 @@ class Source:
     def describe(self) -> str:
         if self.error:
             return self.error
-        parts = [formats.FORMATS[self.format].name if not self.format.startswith("other")
-                 else formats.extension(self.path).upper()]
+        parts = [formats.extension(self.path).upper() if self.format.startswith("other") or self.format == "raw"
+                 else formats.FORMATS[self.format].name]
+        if self.details:
+            parts.append(self.details)
         if self.family == VIDEO and self.video:
             parts.append(codec_name(self.video) + (" HDR" if self.hdr else ""))
         if self.width:
@@ -108,7 +113,7 @@ class Source:
         elif self.pages > 1:
             parts.append(f"{self.pages} pages")
         elif self.count:
-            word = {"pdf": "page", "sheet": "sheet", "slides": "slide"}.get(self.family, "page")
+            word = {"sheet": "sheet", "slides": "slide", "packed": "item"}.get(self.family, "page")
             parts.append(f"{self.count} {word}{'' if self.count == 1 else 's'}")
         if self.duration:
             parts.append(length(self.duration))
@@ -223,12 +228,40 @@ PARTS = {
     "docx": ("word/document.xml", ""),
     "xlsx": ("xl/workbook.", r"xl/worksheets/[^/]+\.(xml|bin)"),
     "pptx": ("ppt/presentation.xml", r"ppt/slides/slide\d+\.xml"),
-    "odt": ("content.xml", ""), "ods": ("content.xml", ""), "odp": ("content.xml", ""),
+    "odt": ("content.xml", ""), "ods": ("content.xml", ""), "odp": ("content.xml", ""), "odg": ("content.xml", ""),
+    "pages": ("", ""), "numbers": ("", ""), "key": ("", ""), "xps": ("[Content_Types].xml", ""),
     "epub": ("META-INF/container.xml", ""),
 }
 
 
+# How these files start.
+SIGNATURES = {
+    "ai": (b"%PDF", b"%!"), "eps": (b"%!", b"\xc5\xd0\xd3\xc6"), "dwg": (b"AC1", b"AC2.", b"MC0"),
+    "vsd": (OLE, b"PK"), "pub": (OLE,), "cdr": (b"RIFF", b"PK", b"WL"),
+}
+
+
 def _probe_document(source: Source, control: Control):
+    if source.family == PACKED:
+        _probe_archive(source, control)
+        return
+    if source.family == DATA:
+        from . import data, documents
+
+        value = data.read(documents.read_text(source.path), source.format)
+        rows = data.table_of(value)
+        source.count = 0
+        source.details = f"{len(rows)} entries" if rows and len(rows) > 1 else ""
+        return
+    if source.family == FONT:
+        from .documents import FONT_TOOL, python_path
+
+        found = json.loads(control.run([*FONT_TOOL, "info", source.path], env=python_path()))
+        source.details = " · ".join(filter(None, [found["name"], f"{found['glyphs']} characters", found["variable"] and "variable"]))
+        source.variable, source.outlines = found["variable"], found["outlines"]
+        return
+    if source.family == MODEL:
+        return  # Assimp says what is wrong when it converts
     with open(source.path, "rb") as file:
         head = file.read(80)
         if source.family == PDF:
@@ -237,6 +270,11 @@ def _probe_document(source: Source, control: Control):
             if head.startswith(OLE):
                 raise Unreadable(LOCKED)
             _probe_package(source)
+        elif source.format in SIGNATURES:
+            if not head.startswith(SIGNATURES[source.format]):
+                raise ConversionError("something else")
+        elif source.family == DRAWING:
+            return
         elif source.format in ("doc", "xls", "ppt"):
             # Many programs export web pages or RTF under these names.
             if not head.lstrip().startswith((OLE, b"{\\rtf", b"<", b"PK", b"\t", b"\xef\xbb\xbf")):
@@ -252,6 +290,20 @@ def _probe_document(source: Source, control: Control):
                 raise Unreadable("Copy-protected by the shop it is from.")
         elif not head.startswith((b"\xff\xfe", b"\xfe\xff")) and b"\0" in head:
             raise ConversionError("not text")
+
+
+def _probe_archive(source: Source, control: Control):
+    if zipfile.is_zipfile(source.path):
+        with zipfile.ZipFile(source.path) as package:
+            if any(item.flag_bits & 1 for item in package.infolist()):
+                raise Unreadable(LOCKED)
+    try:
+        listing = control.run(["bsdtar", "-tf", source.path])
+    except ConversionError as error:
+        if any(word in str(error).lower() for word in ("passphrase", "encrypt", "password")):
+            raise Unreadable(LOCKED) from error
+        raise
+    source.count = sum(1 for line in listing.splitlines() if line.strip("./"))
 
 
 def _probe_pdf(source: Source, control: Control):
@@ -270,9 +322,11 @@ def _probe_pdf(source: Source, control: Control):
 
 def _probe_package(source: Source):
     part, counted = PARTS[source.format]
+    if os.path.isdir(source.path):
+        raise ConversionError("a folder")
     with zipfile.ZipFile(source.path) as package:
         names = package.namelist()
-        if not any(n.startswith(part) for n in names):
+        if part and not any(n.startswith(part) for n in names):
             raise ConversionError("something else")
         if counted:
             source.count = sum(1 for n in names if re.fullmatch(counted, n))
@@ -304,6 +358,8 @@ def _probe_image(source: Source, control: Control):
         if frames[0][3] in ("LeftTop", "RightTop", "RightBottom", "LeftBottom"):
             source.width, source.height = source.height, source.width
         source.cmyk = "CMYK" in frames[0][4]
+        if source.format in ("psd", "raw"):  # the first is the whole picture, the others its layers
+            source.frames = 1
         if source.format == "svg":
             source.transparent = True
         elif frames[0][2] not in ("Undefined", "False", "Off"):

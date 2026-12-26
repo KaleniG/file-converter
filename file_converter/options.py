@@ -30,6 +30,9 @@ class Options:
     background: str = "white"  # behind see-through areas, where a format has none
     strip_metadata: bool = False
     gpu: bool = False
+    combine: str | None = None  # all images into one: pdf, docx or odt
+    page: str = "a4"  # or "picture", the size of each picture
+    language: str = "ita+eng"  # of the text to read in pictures
     fit_columns: bool = True  # shrink wide sheets to the width of the paper
     recompress: bool = False  # also files that are in the target format already
 

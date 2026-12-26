@@ -12,8 +12,9 @@ import unittest
 import zipfile
 from unittest import mock
 
-from file_converter import batch, formats, info, media, probe
+from file_converter import batch, data, documents, fonts, formats, info, media, probe
 from file_converter.options import BEST, SMALL, Options
+from file_converter.tools import Control
 
 HERE = tempfile.TemporaryDirectory()
 unittest.addModuleCleanup(HERE.cleanup)
@@ -89,11 +90,91 @@ def make(name):
             f.write('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><circle cx="8" cy="4" r="4"/></svg>')
     elif name == "icon.ico":
         run("magick", "-size", "256x256", "xc:red", "-define", "icon:auto-resize=16,48,256", path)
+    elif name in OTHERS:
+        make_other(name, path)
     elif name.split(".")[1] in MADE_FROM:
         make_document(name, path)
     else:
         run("magick", "-size", "120x90", "gradient:blue-orange", path)
     return path
+
+
+FONTS = ["letters.ttf", "letters.otf", "letters.woff", "letters.woff2"]
+MODELS = ["cube.stl", "cube.obj", "cube.glb", "cube.ply", "cube.dae", "cube.3mf", "cube.fbx"]
+ARCHIVES = ["pack.zip", "pack.7z", "pack.tar", "pack.tar.gz", "pack.tar.xz", "pack.tar.zst", "pack.tar.bz2", "pack.tgz"]
+DATA = ["shop.json", "shop.yaml", "shop.toml", "shop.xml"]
+DRAWINGS = ["plan.dxf", "plan.odg", "plan.eps", "plan.ai"]
+OTHERS = set(FONTS + MODELS + ARCHIVES + DATA + DRAWINGS) | {"page.xps"}
+SHOP = {"shop": {"open": True, "fruit": [{"name": "Mela", "price": 1.5, "tags": ["red", "sweet"]},
+                                         {"name": "Però", "price": 2, "from": {"country": "Italy"}}]}}
+
+
+def make_other(name, path):
+    ext = formats.extension(name)
+    if name in FONTS:
+        if ext == "ttf":
+            make_font(path)
+        else:
+            fonts.convert(make("letters.ttf"), path, ext)
+    elif name in MODELS:
+        if ext == "obj":  # a pyramid with a red material
+            with open(os.path.join(HERE.name, "red.mtl"), "w") as f:
+                f.write("newmtl red\nKd 1 0 0\n")
+            with open(path, "w") as f:
+                f.write("mtllib red.mtl\nv 0 0 0\nv 10 0 0\nv 0 10 0\nv 0 0 10\nusemtl red\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n")
+        else:
+            run("assimp", "export", make("cube.obj"), path)
+    elif name in ARCHIVES:
+        folder = os.path.join(HERE.name, "pack")
+        os.makedirs(os.path.join(folder, "sub"), exist_ok=True)
+        for inside in ("a.txt", "sub/@b.txt", ".hidden"):
+            with open(os.path.join(folder, inside), "w") as f:
+                f.write(inside)
+        if not os.path.lexists(os.path.join(folder, "link")):
+            os.symlink("a.txt", os.path.join(folder, "link"))
+        names = ["a.txt", "sub", ".hidden", "link"]
+        subprocess.run(["7zz", "a", "-bso0", "-snl", path, *names] if ext == "7z" else ["bsdtar", "-a", "-cf", path, *names],
+                       check=True, cwd=folder)
+    elif name in DATA:
+        with open(path, "w") as f:
+            f.write(data.write(SHOP, ext))
+    elif ext == "dxf":
+        with open(path, "w") as f:
+            f.write("0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n100\n21\n50\n0\nENDSEC\n0\nEOF\n")
+    elif ext == "odg":
+        with tempfile.TemporaryDirectory() as home:
+            os.rename(documents.office(make("plan.dxf"), "odg", home, Control()), path)
+    elif ext == "eps":
+        with open(path, "w") as f:
+            f.write("%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 50\nnewpath 10 10 moveto 90 40 lineto 5 setlinewidth stroke\nshowpage\n%%EOF\n")
+    elif ext == "ai":
+        shutil.copyfile(make("notes.pdf"), path)
+    else:
+        run("gs", "-q", "-dBATCH", "-dNOPAUSE", "-sDEVICE=xpswrite", "-o", path, make("notes.pdf"))
+
+
+def make_font(path):
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    def shape(size):
+        pen = TTGlyphPen(None)
+        pen.moveTo((50, 0))
+        pen.qCurveTo((50, size), (size, size))
+        pen.lineTo((size, 0))
+        pen.closePath()
+        return pen.glyph()
+
+    builder = FontBuilder(1000, isTTF=True)
+    builder.setupGlyphOrder([".notdef", "A", "agrave"])
+    builder.setupCharacterMap({0x41: "A", 0xE0: "agrave"})
+    builder.setupGlyf({".notdef": shape(100), "A": shape(700), "agrave": shape(500)})
+    builder.setupHorizontalMetrics({".notdef": (200, 50), "A": (800, 50), "agrave": (600, 50)})
+    builder.setupHorizontalHeader(ascent=800, descent=-200)
+    builder.setupNameTable({"familyName": "Letters", "styleName": "Regular"})
+    builder.setupOS2(sTypoAscender=800, usWinAscent=800, usWinDescent=200)
+    builder.setupPost()
+    builder.save(path)
 
 
 NOTES = """---
@@ -250,6 +331,21 @@ class Everything(Case):
 
     def test_ebooks(self):
         self.every(EBOOKS)
+
+    def test_fonts(self):
+        self.every(FONTS)
+
+    def test_models(self):
+        self.every(MODELS)
+
+    def test_archives(self):
+        self.every(ARCHIVES)
+
+    def test_data(self):
+        self.every(DATA)
+
+    def test_drawings(self):
+        self.every(DRAWINGS)
 
 
 class Video(Case):
@@ -499,6 +595,164 @@ class Documents(Case):
         self.assertIn("pdf", formats.common_targets([("docx", "text"), ("jpg", "image"), ("xlsx", "sheet"), ("pdf", "pdf")]))
         results = self.convert(["notes.docx", "photo.jpg", "notes.pdf"], "pdf")
         self.assertEqual([r.status for r in results], ["done", "done", "skipped"])
+
+
+class Others(Case):
+    def test_fonts_keep_their_shapes(self):
+        from fontTools.pens.boundsPen import BoundsPen
+        from fontTools.ttLib import TTFont
+
+        for name, target in (("letters.ttf", "otf"), ("letters.otf", "ttf"), ("letters.woff2", "otf"), ("letters.ttf", "woff2")):
+            with self.subTest(name + " to " + target):
+                made = self.one(name, target)
+                font = TTFont(made.path)
+                self.assertEqual(font.getBestCmap(), {0x41: "A", 0xE0: "agrave"})
+                self.assertEqual(font["hmtx"]["A"][0], 800)
+                pen = BoundsPen(font.getGlyphSet())
+                font.getGlyphSet()["A"].draw(pen)
+                self.assertEqual([round(n) for n in pen.bounds], [50, 0, 700, 700])
+                self.assertIn("Letters", made.details)
+
+    def test_archives_keep_what_is_inside(self):
+        for name, target in (("pack.zip", "7z"), ("pack.7z", "tar.zst"), ("pack.tar.gz", "zip"), ("pack.tgz", "tar.xz")):
+            with self.subTest(name + " to " + target):
+                made = self.one(name, target)
+                self.assertTrue(made.name.endswith(f".{target}") and made.name.startswith("pack"), made.name)
+                folder = os.path.join(self.dir, "out-" + target)
+                os.mkdir(folder)
+                run("bsdtar", "-xf", made.path, "-C", folder)
+                self.assertEqual(sorted(os.listdir(folder)), [".hidden", "a.txt", "link", "sub"])
+                self.assertEqual(os.readlink(os.path.join(folder, "link")), "a.txt")
+                self.assertEqual(os.listdir(os.path.join(folder, "sub")), ["@b.txt"])
+
+    def test_locked_archives(self):
+        for ext, command in (("zip", ["7zz", "a", "-bso0", "-psecret"]), ("7z", ["7zz", "a", "-bso0", "-psecret"]),
+                             ("hidden.7z", ["7zz", "a", "-bso0", "-psecret", "-mhe=on"])):
+            path = os.path.join(self.dir, f"locked.{ext}")
+            run(*command, path, make("notes.md"))
+            result, = self.convert(path, "tar.gz")
+            self.assertIn("password", result.message, ext)
+
+    def test_data_survives(self):
+        for name in ("shop.json", "shop.yaml", "shop.toml"):
+            for target in ("json", "yaml", "toml"):
+                if target not in name:
+                    made = self.one(name, target)
+                    with open(made.path) as f:
+                        self.assertEqual(data.read(f.read(), target), SHOP, f"{name} to {target}")
+        made = self.one("shop.json", "xml")
+        with open(made.path) as f:
+            back = data.read(f.read(), "xml")
+        self.assertEqual(back["shop"]["fruit"][1], {"name": "Però", "price": "2", "from": {"country": "Italy"}})
+
+    def test_data_and_tables(self):
+        with open(self.one("shop.toml", "csv").path) as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual([r["name"] for r in rows if r.get("name")], [] if "open" in rows[0] else ["Mela", "Però"])
+        path = os.path.join(self.dir, "list.json")
+        with open(path, "w") as f:
+            json.dump([{"a": 1, "b": {"c": "x,y"}}, {"a": None, "d": [1, 2]}], f)
+        with open(self.one(path, "csv").path) as f:
+            self.assertEqual(f.read(), 'a,b.c,d\n1,"x,y",\n,,"[1, 2]"\n')
+        with open(self.one("prices.csv", "json").path) as f:
+            self.assertEqual(json.load(f)[1], {"Name": 'Pera, "verde"', "Price": "2,25", "When": "2026-02-28"})
+
+    def test_broken_data_says_where(self):
+        path = os.path.join(self.dir, "bad.json")
+        with open(path, "w") as f:
+            f.write('{"a": 1,}')
+        self.assertRegex(probe.probe(path).error, "Not valid JSON.*line 1")
+
+    def test_models(self):
+        self.assertTrue(self.one("cube.obj", "stl").path.endswith("cube.stl"))
+        shutil.copyfile(make("cube.obj"), os.path.join(self.dir, "cube.obj"))
+        shutil.copyfile(os.path.join(HERE.name, "red.mtl"), os.path.join(self.dir, "red.mtl"))
+        made = self.one(os.path.join(self.dir, "cube.obj"), "glb")
+        with open(made.path, "rb") as f:
+            self.assertIn(b'"name":"red"', f.read())  # found the file with the colors beside it
+
+    def test_drawings(self):
+        made = self.one("plan.eps", "pdf")
+        self.assertIn("100 x 50", run("pdfinfo", made.path))
+        self.assertEqual(self.one("page.xps", "pdf").count, 1)
+        self.assertNotIn("rtf", formats.targets_of("xps"))
+
+    def test_photoshop(self):
+        made = self.one("logo.png", "psd")
+        self.assertEqual((made.width, made.transparent), (300, True))
+        self.assertTrue(self.one(made.path, "png").transparent)
+
+
+class Combining(Case):
+    def test_one_document(self):
+        names = ["photo.jpg", "logo.png", "scan.tiff"]
+        for target in ("pdf", "docx", "odt"):
+            for page in ("a4", "picture"):
+                with self.subTest(target + page):
+                    results = self.convert(names, "jpg", Options(combine=target, page=page))
+                    self.assertEqual([r.status for r in results], ["done"] * 3, results[0].message)
+                    path, = {r.path for r in results}
+                    self.assertTrue(os.path.basename(path).startswith("photo"))
+                    pdf = path if target == "pdf" else self.one(path, "pdf").path
+                    found = run("pdfinfo", "-l", "9", pdf)
+                    self.assertIn("Pages:           5", found)
+                    sizes = re.findall(r"size:\s+([\d.]+) x ([\d.]+)", found)
+                    if page == "a4":
+                        self.assertEqual({tuple(sorted(round(float(n) / 10) for n in s)) for s in sizes}, {(60, 84)})
+                        self.assertGreater(float(sizes[1][0]), float(sizes[1][1]))  # the wide logo lies on its side
+                    else:
+                        self.assertGreater(len(set(sizes)), 2)
+                    os.remove(path)
+
+    def test_all_or_nothing(self):
+        bad = os.path.join(self.dir, "bad.png")
+        with open(bad, "w") as f:
+            f.write("nothing")
+        with mock.patch.object(batch.Gio.File, "new_for_path") as trash:
+            results = self.convert(["logo.png", bad], "jpg", Options(combine="pdf"), output=batch.REPLACE)
+            trash.assert_not_called()
+        self.assertEqual([r.status for r in results], ["failed", "failed"])
+        self.assertIn("bad.png", results[0].message)
+
+
+class Reading(Case):
+    """OCR"""
+
+    def picture(self, name, text, *options):
+        path = os.path.join(self.dir, name)
+        with open(os.environ["FILE_CONVERTER_FONTS"]) as f:
+            folder = re.search(r"<dir>(.*liberation.*)</dir>", f.read())[1]
+        font = next(os.path.join(top, n) for top, _, names in os.walk(folder) for n in names if n == "LiberationSans-Regular.ttf")
+        run("magick", "-background", "white", "-fill", "black", "-font", font, "-pointsize", "48", *options, f"label:{text}",
+            "-bordercolor", "white", "-border", "60", path)
+        return path
+
+    def test_pictures(self):
+        path = self.picture("page.png", "Perché la città è bella\\nHello world 1234")
+        result, = self.convert(path, "txt", Options(language="ita+eng"), ocr=True)
+        self.assertEqual(result.status, "done", result.message)
+        with open(result.path) as f:
+            text = f.read()
+        self.assertIn("Perché la città è bella", text)
+        self.assertIn("Hello world 1234", text)
+        self.assertTrue(result.path.endswith("page.txt"))
+
+    def test_scanned_pdf(self):
+        scan = self.one(self.picture("scan.jpg", "Hello world 1234"), "pdf")
+        self.assertFalse(scan.has_text)
+        result, = self.convert(scan.path, "pdf", Options(language="eng"), ocr=True)
+        self.assertEqual(result.status, "done", result.message)
+        self.assertTrue(result.path.endswith("scan (searchable).pdf"))
+        self.assertIn("Hello world 1234", run("pdftotext", result.path, "-"))
+
+    def test_text_that_is_there_is_kept(self):
+        result, = self.convert("notes.pdf", "txt", ocr=True)
+        with open(result.path) as f:
+            self.assertIn("Shopping list", f.read())
+
+    def test_nothing_to_read(self):
+        result, = self.convert("a.bmp", "txt", ocr=True)
+        self.assertEqual((result.status, result.message), ("failed", "No text was found."))
 
 
 class Output(Case):

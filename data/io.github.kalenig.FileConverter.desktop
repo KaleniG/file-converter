@@ -2,11 +2,11 @@
 Type=Application
 Name=File Converter
 GenericName=File Converter
-Comment=Convert videos, audio, images, documents and ebooks
+Comment=Convert videos, audio, images, documents and more
 Exec=file-converter %F
 Icon=io.github.kalenig.FileConverter
 Terminal=false
 DBusActivatable=false
 Categories=Utility;GTK;GNOME;
-Keywords=convert;video;audio;music;image;photo;mp4;mp3;jpg;png;pdf;word;excel;document;ebook;epub;
+Keywords=convert;video;audio;music;image;photo;mp4;mp3;jpg;png;pdf;word;excel;document;ebook;epub;font;3d;stl;zip;rar;json;ocr;
 StartupNotify=true

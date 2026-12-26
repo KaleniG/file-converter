@@ -17,6 +17,11 @@
   _7zz,
   pandoc,
   poppler-utils,
+  ghostscript,
+  libgxps,
+  libredwg,
+  assimp,
+  libarchive,
   libreoffice,
   calibre,
   # fonts of the same widths as Microsoft's, or documents don't fit their pages
@@ -28,6 +33,7 @@
   withLibreOffice ? true, # Word, Excel, PowerPoint and OpenDocument files
   withCalibre ? true, # ebooks
   withPdf2docx ? true, # PDF to Word, ODT and Markdown
+  withOcr ? true, # reading the text in pictures
   # Minutes of real conversions, so only in `nix flake check`, not on every install.
   runTests ? false,
 }:
@@ -44,12 +50,18 @@ let
     _7zz
     pandoc
     poppler-utils
+    ghostscript
+    libgxps
+    libredwg
+    assimp
+    libarchive
     python3Packages.weasyprint
     (callPackage ./nix/mat2.nix { })
   ]
   ++ lib.optional withLibreOffice libreoffice
   ++ lib.optional withCalibre calibre
-  ++ lib.optional withPdf2docx python3Packages.pdf2docx;
+  ++ lib.optional withPdf2docx python3Packages.pdf2docx
+  ++ lib.optional withOcr (callPackage ./nix/ocrmypdf.nix { });
 
   fonts = writeText "file-converter-fonts.conf" ''
     <?xml version="1.0"?>
@@ -70,7 +82,7 @@ let
 in
 python3Packages.buildPythonApplication {
   pname = "file-converter";
-  version = "0.2.0";
+  version = "0.3.0";
   pyproject = true;
 
   # only what the app is made of, so editing the README doesn't rebuild it
@@ -85,7 +97,13 @@ python3Packages.buildPythonApplication {
   };
 
   build-system = [ python3Packages.setuptools ];
-  dependencies = [ python3Packages.pygobject3 ];
+  dependencies = with python3Packages; [
+    pygobject3
+    fonttools
+    brotli # for WOFF2
+    pyyaml
+    tomli-w
+  ];
 
   nativeBuildInputs = [
     wrapGAppsHook4
@@ -99,9 +117,7 @@ python3Packages.buildPythonApplication {
   # real conversions, of files made on the spot
   doCheck = runTests;
   nativeCheckInputs = [ python3Packages.unittestCheckHook qpdf ] ++ tools;
-  preCheck = ''
-    export FILE_CONVERTER_FONTS=${fonts}
-  '';
+  env.FILE_CONVERTER_FONTS = fonts; # for the tests
   unittestFlags = [
     "-s"
     "tests"
@@ -128,7 +144,7 @@ python3Packages.buildPythonApplication {
   '';
 
   meta = {
-    description = "Convert videos, audio, images, documents and ebooks from the right-click menu of GNOME Files";
+    description = "Convert nearly any file from the right-click menu of GNOME Files";
     homepage = "https://github.com/KaleniG/file-converter";
     mainProgram = "file-converter";
     license = lib.licenses.mit;

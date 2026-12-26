@@ -30,8 +30,22 @@ one simple window in front of the programs most people already trust for this.
 | PDF | Word, ODT, Markdown, text, HTML, JPG, PNG, SVG, EPUB | pdf2docx, Poppler, Calibre |
 | Ebooks: EPUB, MOBI, AZW3, FB2 | each other, PDF, Word, text | Calibre |
 
+| Drawings: Illustrator, EPS, CorelDRAW, Visio, Publisher, DWG, DXF, ODG | PDF, PNG, SVG, JPG, ODG, and DWG to DXF | LibreOffice, Ghostscript, LibreDWG |
+| Fonts: TTF, OTF, WOFF, WOFF2 | each other | fontTools |
+| 3D models: STL, OBJ, GLB, glTF, PLY, DAE, 3MF, FBX | each other | Assimp |
+| Archives: ZIP, 7z, tar, RAR (only opened) | ZIP, 7z, tar.gz, tar.xz, tar.zst, tar.bz2 | libarchive, 7-Zip |
+| Data: JSON, YAML, TOML, XML, CSV | each other | |
+
+Also opened: camera RAW photos (Canon, Nikon, Sony, Fuji, Olympus, Panasonic, DNG),
+Photoshop files (also made), Apple Pages, Numbers and Keynote, and XPS.
+
 Several pages or sheets that become pictures or CSV files go into a folder.
-Text recognition (OCR), fonts, 3D models, archives and data files are planned.
+
+**Combine**: several images can become one PDF, Word or ODT document, with a page for
+each. The switch is under *More Options*; drag the files into order.
+
+**Extract Text (OCR)…**, in the same menu, reads pictures and scanned PDFs in Italian and
+English, into a text file or a PDF with text to select and search.
 
 ## Good to know
 
@@ -39,7 +53,9 @@ Text recognition (OCR), fonts, 3D models, archives and data files are planned.
 - With an NVIDIA card, *More Options* has a switch to encode on it: much faster, but
   larger files
 - PDFs only store where each letter goes, so PDF to Word is a guess. Scans have no text
-  to convert
+  to convert: use *Extract Text (OCR)…* for those
+- Formats that their makers keep secret (CorelDRAW, Visio, Publisher, DWG, Apple's) are
+  read by reverse-engineered tools, so check the result
 - Wide spreadsheets are shrunk to the width of the page. *More Options* has a switch
 - Files protected by a password or by a shop's copy protection are refused
 - Web pages load their pictures while they are converted, as in a browser
@@ -66,6 +82,7 @@ inputs.file-converter = {
     # libreoffice.enable = false;      # 1.8 GB: office files
     # calibre.enable = false;          # 0.3 GB: ebooks
     # pdf2docx.enable = false;         # 1.4 GB: PDF to Word
+    # ocr.enable = false;              # 0.2 GB: Extract Text
   };
 }
 ```
@@ -92,9 +109,10 @@ nix develop          # a shell with the dependencies
 
 - `formats.py`: every format, and what can become what. Start here to add one
 - `routes.py`: which programs turn one kind of document into another
-- `media.py`, `images.py`, `documents.py`: the converters. `media.plan()` decides, and the info
+- `media.py`, `images.py`, `documents.py`, `fonts.py`, `data.py`: the converters. `media.plan()` decides, and the info
   buttons describe that same plan
 - `info.py`: the explanations
+- `combine.py`, `ocr.py`: images into one document, and reading text
 - `batch.py`: puts results where they belong
 - `data/nautilus.py`: the menu in Files
 
