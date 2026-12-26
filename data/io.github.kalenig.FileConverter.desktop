@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=File Converter
+GenericName=File Converter
+Comment=Convert videos, audio and images
+Exec=file-converter %F
+Icon=io.github.kalenig.FileConverter
+Terminal=false
+DBusActivatable=false
+Categories=Utility;GTK;GNOME;
+Keywords=convert;video;audio;music;image;photo;mp4;mp3;jpg;png;pdf;ffmpeg;
+StartupNotify=true

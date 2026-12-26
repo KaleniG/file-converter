@@ -1,0 +1,7 @@
+/* Only libadwaita's own colors, so it follows the system's style and accent. */
+.target > button { padding: 8px 14px; font-weight: bold; }
+.target > menubutton > button { padding: 8px 8px; }
+.target > button:checked { background-color: var(--accent-bg-color); color: var(--accent-fg-color); }
+.notes { padding: 10px 12px; margin-top: 4px; }
+.drop-hint { border-radius: 12px; }
+window.dropping .drop-hint { background-color: color-mix(in srgb, var(--accent-bg-color) 20%, transparent); }

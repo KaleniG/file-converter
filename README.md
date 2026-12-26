@@ -1,0 +1,80 @@
+# File Converter
+
+A GNOME app that converts files, also from the right-click menu of Files. It puts
+one simple window in front of the programs most people already trust for this.
+
+## What it does
+
+- **Right-click › Convert To**: the usual formats, one click away. Makes a new file
+  beside the original, in balanced quality. Nothing is ever overwritten
+- **More…** opens the window, with every format, quality, output and option
+- The menu only offers what every selected file can become: a video and a song can
+  both become MP3
+- **Info buttons** explain each format, and what changes for *these* files: what is
+  lost, what is kept, and what to watch out for, such as transparency in a JPG
+- **Output**: new files, replacing the originals, or one archive (ZIP, 7z, tar.gz).
+  Replaced originals move to the Trash, and only after the new file was checked
+- Videos are only compressed again when they have to be: MKV to MP4 is usually a
+  quick copy without any loss
+
+| Files | To | Made with |
+|---|---|---|
+| Video | MP4, MKV, WebM, MOV, GIF, AVI, WMV, TS, OGV, or only the sound | FFmpeg |
+| Audio | MP3, FLAC, WAV, M4A, Opus, OGG, AIFF, WMA, AC3 | FFmpeg |
+| Images | JPG, PNG, WebP, PDF, AVIF, HEIC, JXL, TIFF, BMP, ICO, GIF | ImageMagick, librsvg, img2pdf |
+| Images | SVG, redrawn as shapes | VTracer |
+
+Documents, ebooks, fonts, 3D models, archives and data files are planned.
+
+## Good to know
+
+- MP4 uses H.264, which plays everywhere. H.265 and AV1 are under *More Options*
+- With an NVIDIA card, *More Options* has a switch to encode on it: much faster, but
+  larger files
+- Metadata is kept where the new format can hold it. *Remove Metadata* leaves out
+  location, camera, author, dates and cover art. Color profiles stay, or colors
+  could change
+
+## Install (NixOS flake)
+
+```nix
+# flake.nix
+inputs.file-converter = {
+  url = "github:KaleniG/file-converter";
+  inputs.nixpkgs.follows = "nixpkgs";
+};
+
+# a NixOS module
+{ inputs, ... }: {
+  imports = [ inputs.file-converter.nixosModules.default ];
+  programs.file-converter.enable = true;
+}
+```
+
+Then restart Files with `nautilus -q`.
+
+## Command line
+
+```sh
+file-converter photo.png video.mkv          # opens the window
+file-converter --quick webp photo.png       # converts right away
+```
+
+## Development
+
+```sh
+nix build            # the package, with tests that convert files made on the spot
+nix flake check      # also pyflakes
+nix develop          # a shell with the dependencies
+```
+
+- `formats.py`: every format, and what can become what. Start here to add one
+- `media.py`, `images.py`: the converters. `media.plan()` decides, and the info
+  buttons describe that same plan
+- `info.py`: the explanations
+- `batch.py`: puts results where they belong
+- `data/nautilus.py`: the menu in Files
+
+## License
+
+MIT. The programs it uses are separate projects with their own licenses.

@@ -1,0 +1,34 @@
+# NixOS module: File Converter, and "Convert To" in the right-click menu of
+# GNOME Files.
+{ config, lib, pkgs, ... }:
+
+let
+  cfg = config.programs.file-converter;
+in
+{
+  options.programs.file-converter = {
+    enable = lib.mkEnableOption "File Converter, a GNOME app that converts files, also from the right-click menu of Files";
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.callPackage ../package.nix { };
+      defaultText = lib.literalExpression "pkgs.callPackage ./package.nix { }";
+      description = "The File Converter package to install.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    environment.systemPackages = [
+      cfg.package
+      pkgs.nautilus-python # lets Files load extensions written in Python
+    ];
+
+    # Where Files looks for both. GNOME's own module sets these too.
+    environment.pathsToLink = [
+      "/lib/nautilus/extensions-4"
+      "/share/nautilus-python/extensions"
+    ];
+    environment.sessionVariables.NAUTILUS_4_EXTENSION_DIR =
+      lib.mkDefault "${config.system.path}/lib/nautilus/extensions-4";
+  };
+}

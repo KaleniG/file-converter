@@ -1,0 +1,220 @@
+"""Looks inside files: what they are, and what could get lost."""
+
+import json
+import os
+import tempfile
+from dataclasses import dataclass, field
+
+from . import formats
+from .formats import AUDIO, IMAGE, VIDEO
+from .tools import Control, ConversionError, linked
+
+LOSSLESS_AUDIO = {"flac", "alac", "ape", "wavpack", "tta", "mlp", "truehd"}
+CODEC_NAMES = {
+    "h264": "H.264", "hevc": "H.265", "av1": "AV1", "vp9": "VP9", "vp8": "VP8", "mpeg4": "MPEG-4",
+    "mpeg2video": "MPEG-2", "mpeg1video": "MPEG-1", "prores": "ProRes", "wmv2": "WMV", "wmv3": "WMV", "vc1": "VC-1",
+    "theora": "Theora", "mjpeg": "Motion JPEG", "msmpeg4v3": "DivX 3",
+    "aac": "AAC", "mp3": "MP3", "opus": "Opus", "vorbis": "Vorbis", "flac": "FLAC", "alac": "ALAC", "ac3": "AC3",
+    "eac3": "E-AC3", "dts": "DTS", "wmav2": "WMA", "truehd": "TrueHD",
+}
+
+
+def codec_name(codec: str) -> str:
+    if codec.startswith("pcm_"):
+        return "uncompressed"
+    return CODEC_NAMES.get(codec, codec.upper())
+
+
+@dataclass
+class Sound:
+    codec: str
+    channels: int = 2
+    rate: int = 0
+    bits: int = 0
+
+    @property
+    def lossless(self) -> bool:
+        return self.codec in LOSSLESS_AUDIO or self.codec.startswith("pcm_")
+
+
+@dataclass
+class Source:
+    path: str
+    format: str
+    family: str
+    size: int = 0
+    error: str = ""
+    # video and audio
+    duration: float = 0
+    video: str = ""  # codec
+    fps: float = 0
+    bits: int = 8
+    pixels: str = ""
+    hdr: bool = False
+    interlaced: bool = False
+    sounds: list[Sound] = field(default_factory=list)
+    text_subtitles: int = 0
+    picture_subtitles: int = 0
+    cover: str = ""  # codec of the album art
+    chapters: int = 0
+    tags: dict = field(default_factory=dict)
+    tags_in_stream: bool = False
+    # video and images
+    width: int = 0
+    height: int = 0
+    # images
+    frames: int = 1
+    frame: int = 0  # the largest one, in icons
+    transparent: bool = False
+    turned: bool = False  # by its Orientation tag
+    cmyk: bool = False
+
+    @property
+    def name(self) -> str:
+        return os.path.basename(self.path)
+
+    @property
+    def animated(self) -> bool:
+        return self.frames > 1 and self.format in ("gif", "webp", "png", "avif", "jxl")
+
+    @property
+    def pages(self) -> int:
+        return self.frames if self.format == "tiff" else 1
+
+    def describe(self) -> str:
+        if self.error:
+            return self.error
+        parts = [formats.FORMATS[self.format].name if not self.format.startswith("other")
+                 else formats.extension(self.path).upper()]
+        if self.family == VIDEO and self.video:
+            parts.append(codec_name(self.video) + (" HDR" if self.hdr else ""))
+        if self.width:
+            parts.append(f"{self.width}×{self.height}")
+        if self.family == AUDIO and self.sounds:
+            sound = self.sounds[0]
+            if codec_name(sound.codec) != parts[0]:
+                parts.append(codec_name(sound.codec))
+            if sound.lossless and sound.bits:
+                parts.append(f"{sound.bits}-bit")
+        if self.animated:
+            parts.append(f"{self.frames} frames")
+        elif self.pages > 1:
+            parts.append(f"{self.pages} pages")
+        if self.duration:
+            parts.append(length(self.duration))
+        parts.append(file_size(self.size))
+        return " · ".join(parts)
+
+
+def length(seconds: float) -> str:
+    seconds = round(seconds)
+    if seconds >= 3600:
+        return f"{seconds // 3600}:{seconds // 60 % 60:02}:{seconds % 60:02}"
+    return f"{seconds // 60}:{seconds % 60:02}"
+
+
+def file_size(size: float) -> str:
+    for unit in ("bytes", "kB", "MB", "GB"):
+        if size < 1000 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit in ("bytes", "kB") or size >= 100 else f"{size:.1f} {unit}"
+        size /= 1000
+    return ""
+
+
+def probe(path: str, control: Control | None = None) -> Source:
+    """What is in a file. Never fails: problems end up in .error."""
+    known = formats.format_of(path)
+    if known is None:
+        return Source(path, "", "", error="This kind of file can't be converted.")
+    source = Source(path, known.id, known.family)
+    try:
+        source.size = os.path.getsize(path)
+        if source.size == 0:
+            raise ConversionError("The file is empty.")
+        if known.family == IMAGE:
+            _probe_image(source, control or Control())
+        else:
+            _probe_media(source, control or Control())
+    except ConversionError:
+        source.error = "The file is empty." if source.size == 0 else "Damaged, or not the kind of file its name says."
+    except OSError as error:
+        source.error = error.strerror or str(error)
+    return source
+
+
+def _number(text, kind=float):
+    try:
+        return kind(text)
+    except (TypeError, ValueError):
+        return kind(0)
+
+
+def media_info(path: str, control: Control) -> dict:
+    return json.loads(control.run(
+        ["ffprobe", "-v", "error", "-of", "json", "-show_format", "-show_streams", "-show_chapters", "file:" + path]
+    ) or "{}")
+
+
+def _probe_media(source: Source, control: Control):
+    info = media_info(source.path, control)
+    source.duration = _number(info.get("format", {}).get("duration"))
+    source.tags = {k.lower(): v for k, v in info.get("format", {}).get("tags", {}).items()}
+    source.chapters = len(info.get("chapters", []))
+    for stream in info.get("streams", []):
+        kind, codec = stream.get("codec_type"), stream.get("codec_name", "unknown")
+        if kind == "video" and stream.get("disposition", {}).get("attached_pic"):
+            source.cover = source.cover or codec
+        elif kind == "video" and not source.video:
+            source.video = codec
+            source.width, source.height = stream.get("width", 0), stream.get("height", 0)
+            for side in stream.get("side_data_list", []):
+                if abs(_number(side.get("rotation"))) in (90, 270):
+                    source.width, source.height = source.height, source.width
+            top, _, bottom = stream.get("avg_frame_rate", "0/1").partition("/")
+            source.fps = _number(top) / (_number(bottom) or 1)
+            source.pixels = stream.get("pix_fmt", "")
+            source.bits = 12 if "12" in source.pixels else 10 if "p10" in source.pixels or "p010" in source.pixels else 8
+            source.hdr = stream.get("color_transfer") in ("smpte2084", "arib-std-b67")
+            source.interlaced = stream.get("field_order") in ("tt", "bb", "tb", "bt")
+        elif kind == "audio":
+            bits = _number(stream.get("bits_per_raw_sample"), int) or _number(stream.get("bits_per_sample"), int)
+            source.sounds.append(Sound(codec, stream.get("channels", 2), _number(stream.get("sample_rate"), int), bits))
+            if len(source.sounds) == 1 and not source.tags.keys() - {"encoder"} and stream.get("tags"):
+                source.tags = {k.lower(): v for k, v in stream["tags"].items()}
+                source.tags_in_stream = True
+        elif kind == "subtitle":
+            if codec in ("hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"):
+                source.picture_subtitles += 1
+            else:
+                source.text_subtitles += 1
+    if source.video:
+        source.family = VIDEO
+    elif source.sounds:
+        source.family = AUDIO  # an MP4 with only sound
+    else:
+        raise ConversionError("no streams")
+
+
+def _probe_image(source: Source, control: Control):
+    with tempfile.TemporaryDirectory(prefix="file-converter-") as folder:
+        link = linked(source.path, folder)
+        lines = control.run(
+            ["magick", "identify", "-ping", "-format", "%w %h %A %[orientation] %[colorspace]\n", link]
+        ).splitlines()
+        frames = [line.split() for line in lines if len(line.split()) >= 5]
+        if not frames:
+            raise ConversionError("no image")
+        sizes = [(int(f[0]), int(f[1])) for f in frames]
+        source.frames = len(frames)
+        source.frame = max(range(len(sizes)), key=lambda i: sizes[i][0] * sizes[i][1]) if source.format == "ico" else 0
+        source.width, source.height = sizes[source.frame]
+        source.turned = frames[0][3] not in ("Undefined", "TopLeft")
+        if frames[0][3] in ("LeftTop", "RightTop", "RightBottom", "LeftBottom"):
+            source.width, source.height = source.height, source.width
+        source.cmyk = "CMYK" in frames[0][4]
+        if source.format == "svg":
+            source.transparent = True
+        elif frames[0][2] not in ("Undefined", "False", "Off"):
+            # An alpha channel that is opaque everywhere doesn't count.
+            opaque = control.run(["magick", f"{link}[{source.frame}]", "-format", "%[opaque]", "info:"])
+            source.transparent = opaque.strip().lower() != "true"
