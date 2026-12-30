@@ -17,7 +17,7 @@ in
     package = lib.mkOption {
       type = lib.types.package;
       default = pkgs.callPackage ../package.nix {
-        withLibreOffice = cfg.libreoffice.enable;
+        withOnlyOffice = cfg.onlyoffice.enable;
         withCalibre = cfg.calibre.enable;
         withPdf2docx = cfg.pdf2docx.enable;
         withOcr = cfg.ocr.enable;
@@ -28,7 +28,12 @@ in
 
     # The largest programs it uses. Without one, what needs it disappears from the
     # app. They are not installed themselves: no launchers, no file associations.
-    libreoffice.enable = engine "LibreOffice (1.8 GB): Word, Excel, PowerPoint and OpenDocument files";
+    onlyoffice.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = pkgs.stdenv.hostPlatform.isx86_64;
+      defaultText = lib.literalMD "on, where there is ONLYOFFICE: on x86-64";
+      description = "Whether File Converter can use ONLYOFFICE (1.6 GB, nothing if it is installed anyway): Word, Excel, PowerPoint and OpenDocument files.";
+    };
     calibre.enable = engine "Calibre (0.3 GB): ebooks";
     pdf2docx.enable = engine "pdf2docx (1.4 GB): PDF to Word, ODT and Markdown";
     ocr.enable = engine "OCRmyPDF and Tesseract (0.2 GB): reading the text in pictures";

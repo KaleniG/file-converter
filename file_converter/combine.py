@@ -4,7 +4,7 @@ import base64
 import os
 from xml.sax.saxutils import escape
 
-from . import images
+from . import images, office
 from .options import Options
 from .probe import Source, probe
 from .tools import Control, ConversionError
@@ -34,9 +34,7 @@ def convert(sources: list[Source], target: str, options: Options, out: str, work
     flat = os.path.join(work, "pictures.fodt")
     with open(flat, "w") as file:
         file.write(_document(pages, options, control))
-    from .documents import office
-
-    os.replace(office(flat, target, os.path.join(work, "office"), control), out)
+    office.convert(flat, target, out, work, control)
 
 
 def check(sources: list[Source], target: str, out: str, control: Control):

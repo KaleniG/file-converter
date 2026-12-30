@@ -4,14 +4,15 @@ Some conversions go through a format in between."""
 import functools
 import shutil
 
-OFFICE, PANDOC, WEASYPRINT, PDF2DOCX, POPPLER, CALIBRE, TEXT = (
-    "office", "pandoc", "weasyprint", "pdf2docx", "poppler", "calibre", "text")
-GHOSTSCRIPT, XPS, DWG, FONTS, ASSIMP, ARCHIVER, DATA = (
-    "ghostscript", "xps", "dwg", "fonts", "assimp", "archiver", "data")
+OFFICE, OLD_SLIDES, PANDOC, WEASYPRINT, PDF2DOCX, POPPLER, CALIBRE, TEXT = (
+    "office", "old_slides", "pandoc", "weasyprint", "pdf2docx", "poppler", "calibre", "text")
+GHOSTSCRIPT, XPS, DWG, DXF, FOREIGN, DRAWING, METAFILE, SHAPES, FONTS, ASSIMP, ARCHIVER, DATA = (
+    "ghostscript", "xps", "dwg", "dxf", "foreign", "drawing", "metafile", "shapes", "fonts", "assimp", "archiver", "data")
 
 # What each is called, and the command it needs ("" for none).
 TOOLS = {
-    OFFICE: ("LibreOffice", "soffice"),
+    OFFICE: ("ONLYOFFICE", "x2t"),
+    OLD_SLIDES: ("Apache POI", "save-ppt"),
     PANDOC: ("Pandoc", "pandoc"),
     WEASYPRINT: ("WeasyPrint", "weasyprint"),
     PDF2DOCX: ("pdf2docx", "pdf2docx"),
@@ -21,6 +22,11 @@ TOOLS = {
     GHOSTSCRIPT: ("Ghostscript", "gs"),
     XPS: ("libgxps", "xpstopdf"),
     DWG: ("LibreDWG", "dwg2dxf"),
+    DXF: ("ezdxf", ""),
+    FOREIGN: ("libvisio, libmspub and libcdr", "vsd2odg"),
+    DRAWING: ("WeasyPrint", "weasyprint"),
+    METAFILE: ("ONLYOFFICE, libwmf and libemf2svg", "wmf2svg"),
+    SHAPES: ("Poppler", "pdftocairo"),
     FONTS: ("fontTools", ""),
     ASSIMP: ("Assimp", "assimp"),
     ARCHIVER: ("libarchive", "bsdtar"),
@@ -55,6 +61,8 @@ def route(source: str, target: str) -> list[Step]:
         return _from_text(source, target)
     if source in SLIDES and target in ("jpg", "png"):
         return [(OFFICE, "pdf"), (POPPLER, target)]
+    if source in SLIDES and target == "ppt":
+        return ([] if source == "pptx" else [(OFFICE, "pptx")]) + [(OLD_SLIDES, "ppt")]
     if source in SHEETS or source in SLIDES:
         return [(OFFICE, target)]
     if source in EBOOKS:
@@ -80,11 +88,13 @@ def _from_drawing(source: str, target: str) -> list[Step]:
         if target == "dxf":
             return [(DWG, "dxf")]
         return [(DWG, "dxf")] + _from_drawing("dxf", target)
-    if target == "odg" and source not in ("ai", "eps"):
-        return [(OFFICE, "odg")]
+    if source in ("vsd", "pub", "cdr"):
+        return [(FOREIGN, "odg")] + ([] if target == "odg" else _from_drawing("odg", target))
+    pdf = ({"ai": GHOSTSCRIPT, "eps": GHOSTSCRIPT, "dxf": DXF, "emf": METAFILE, "odg": DRAWING}[source], "pdf")
+    if target == "odg" and source in ("dxf", "emf"):
+        return [pdf, (SHAPES, "odg")]
     if target not in ("pdf", "png", "jpg", "svg"):
         raise KeyError(target)
-    pdf = (GHOSTSCRIPT if source in ("ai", "eps") else OFFICE, "pdf")
     return [pdf] if target == "pdf" else [pdf, (POPPLER, target)]
 
 

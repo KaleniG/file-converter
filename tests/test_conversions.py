@@ -5,17 +5,20 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tarfile
 import tempfile
 import unittest
 import zipfile
 from unittest import mock
+from xml.etree import ElementTree
 
-from file_converter import batch, data, documents, fonts, formats, info, media, probe
+from file_converter import batch, cellformat, customshape, data, fonts, formats, info, media, office, paths, probe, routes, slides, xlsx
 from file_converter.options import BEST, SMALL, Options
 from file_converter.tools import Control
 
+SAMPLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples")
 HERE = tempfile.TemporaryDirectory()
 unittest.addModuleCleanup(HERE.cleanup)
 
@@ -38,6 +41,8 @@ def make(name):
     path = os.path.join(HERE.name, name)
     if os.path.exists(path):
         return path
+    if os.path.exists(os.path.join(SAMPLES, name)):
+        return os.path.join(SAMPLES, name)
     video = ["-f", "lavfi", "-i", "testsrc=size=322x180:rate=25:duration=2"]
     sound = ["-f", "lavfi", "-i", "sine=frequency=440:duration=2"]
     if name == "film.mkv":  # odd things in it: two sounds, subtitles, chapters
@@ -103,7 +108,7 @@ FONTS = ["letters.ttf", "letters.otf", "letters.woff", "letters.woff2"]
 MODELS = ["cube.stl", "cube.obj", "cube.glb", "cube.ply", "cube.dae", "cube.3mf", "cube.fbx"]
 ARCHIVES = ["pack.zip", "pack.7z", "pack.tar", "pack.tar.gz", "pack.tar.xz", "pack.tar.zst", "pack.tar.bz2", "pack.tgz"]
 DATA = ["shop.json", "shop.yaml", "shop.toml", "shop.xml"]
-DRAWINGS = ["plan.dxf", "plan.odg", "plan.eps", "plan.ai"]
+DRAWINGS = ["plan.dxf", "plan.emf", "plan.eps", "plan.ai", "shapes.odg", "connections.vsd", "two-pages.pub", "bars.cdr"]
 OTHERS = set(FONTS + MODELS + ARCHIVES + DATA + DRAWINGS) | {"page.xps"}
 SHOP = {"shop": {"open": True, "fruit": [{"name": "Mela", "price": 1.5, "tags": ["red", "sweet"]},
                                          {"name": "Però", "price": 2, "from": {"country": "Italy"}}]}}
@@ -141,9 +146,13 @@ def make_other(name, path):
     elif ext == "dxf":
         with open(path, "w") as f:
             f.write("0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n100\n21\n50\n0\nENDSEC\n0\nEOF\n")
-    elif ext == "odg":
-        with tempfile.TemporaryDirectory() as home:
-            os.rename(documents.office(make("plan.dxf"), "odg", home, Control()), path)
+    elif ext == "emf":  # a blue box
+        records = struct.pack("<II4I", 39, 24, 1, 0, 0xFF0000, 0) + struct.pack("<III", 37, 12, 1) + struct.pack("<II4i", 43, 24, 50, 25, 350, 175)
+        end = struct.pack("<5I", 14, 20, 0, 16, 20)
+        head = struct.pack("<II8i4s7I4i", 1, 88, 0, 0, 399, 199, 0, 0, 10583, 5292, b" EMF", 0x10000, 88 + len(records) + len(end), 5, 2, 0, 0, 0,
+                           1920, 1080, 508, 286)
+        with open(path, "wb") as f:
+            f.write(head + records + end)
     elif ext == "eps":
         with open(path, "w") as f:
             f.write("%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 50\nnewpath 10 10 moveto 90 40 lineto 5 setlinewidth stroke\nshowpage\n%%EOF\n")
@@ -197,9 +206,10 @@ MADE_FROM = {"md", "txt", "html", "docx", "odt", "rtf", "doc", "pdf", "csv", "ts
              "epub", "mobi", "azw3", "fb2"}
 
 
-def office(source, ext):
+def through_office(source, ext):
+    path = os.path.join(HERE.name, os.path.basename(source).split(".")[0] + "." + ext)
     with tempfile.TemporaryDirectory() as home:
-        run("soffice", f"-env:UserInstallation=file://{home}/profile", "--headless", "--convert-to", ext, "--outdir", HERE.name, source)
+        return office.convert(source, ext, path, home, Control())
 
 
 def make_document(name, path):
@@ -223,22 +233,23 @@ def make_document(name, path):
                     '<table:table table:name="Sums"><table:table-row><table:table-cell office:value-type="float" office:value="2"/>'
                     '<table:table-cell table:formula="of:=[.A1]*21" office:value-type="float" office:value="42"/></table:table-row></table:table>'
                     '</office:spreadsheet></office:body></office:document>')
-        office(path + ".fods", "ods")
-        os.rename(path + ".ods", path)
+        through_office(path + ".fods", "ods")
     elif ext == "odp":
         with open(path + ".md", "w") as f:
             f.write("# First\n\nHello\n\n# Second\n\nWorld\n")
         run("pandoc", "-t", "pptx", "-o", path + ".pptx", path + ".md")
-        office(path + ".pptx", "odp")
-        os.rename(path + ".odp", path)
-    elif ext in ("xlsx", "xls"):
-        office(make(f"{stem}.ods"), ext)
-    elif ext in ("pptx", "ppt"):
-        office(make(f"{stem}.odp"), ext)
+        through_office(path + ".pptx", "odp")
+    elif ext == "xlsx":
+        through_office(make(f"{stem}.ods"), ext)
+    elif ext == "pptx":
+        through_office(make(f"{stem}.odp"), ext)
+    elif ext == "ppt":
+        with tempfile.TemporaryDirectory() as home:
+            slides.save_ppt(make(f"{stem}.pptx"), path, home, Control())
     elif ext in ("docx", "html", "epub", "odt"):
         run("pandoc", "-s", "--embed-resources" if ext == "html" else "--standalone", "--resource-path", HERE.name, "-o", path, make("notes.md"))
-    elif ext in ("doc", "rtf", "pdf"):
-        office(make(f"{stem}.docx"), ext)
+    elif ext in ("rtf", "pdf"):
+        through_office(make(f"{stem}.docx"), ext)
     else:
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, HOME=home, QT_QPA_PLATFORM="offscreen"):
             run("ebook-convert", make("notes.epub"), path)
@@ -597,6 +608,101 @@ class Documents(Case):
         self.assertEqual([r.status for r in results], ["done", "done", "skipped"])
 
 
+class Sheets(Case):
+    def test_formats_of_cells(self):
+        for value, code, shown in (
+            (1234.5, "General", "1234.5"), (0.1 + 0.2, "General", "0.3"), (1e20, "General", "1E+20"), (True, "General", "TRUE"),
+            (1234.567, "#,##0.00", "1,234.57"), (-5, "#,##0;[Red](#,##0)", "(5)"), (0, '0;-0;"zero"', "zero"), (0.125, "0.0%", "12.5%"),
+            (1234567, '0.0,,"M"', "1.2M"), (7, "000", "007"), (1234567890, "000-000-0000", "123-456-7890"), (1.5, "# ?/?", "1 1/2"),
+            (12345, "0.00E+00", "1.23E+04"), (50, "[<100]0;0.0", "50"), (12, "[$€-410] #,##0.00", "€ 12.00"), (-0.001, "0.00", "0.00"),
+            (46053, "dd/mm/yyyy", "31/01/2026"), (46053.5, "d-mmm-yy h:mm AM/PM", "31-Jan-26 12:00 PM"), (1.25, "[h]:mm", "30:00"),
+            (46053, "mmmm d, yyyy", "January 31, 2026"), (1, "yyyy-mm-dd", "1900-01-01"), ("abc", '"x: "@', "x: abc"), ("abc", "0.00", "abc"),
+        ):
+            with self.subTest(f"{value} as {code}"):
+                self.assertEqual(cellformat.show(value, code), shown)
+
+    def test_only_sure_things_become_numbers(self):
+        path = os.path.join(self.dir, "odd.csv")
+        with open(path, "w") as f:
+            f.write("a;b\n007;1,50\n12345678901234567890;=1+1\n3.10;2026-01-31\n-4;+39 02\n")
+        sheet, = xlsx.Book(self.one(path, "xlsx").path).sheets
+        self.assertEqual([[c.value for c in row.values()] for row in sheet.rows.values()],
+                         [["a", "b"], ["007", "1,50"], ["12345678901234567890", "=1+1"], [3.1, 46053], [-4, "+39 02"]])
+        with open(self.one(os.path.join(self.dir, "odd.xlsx"), "csv").path) as f:
+            self.assertEqual(f.read(), 'a,b\n007,"1,50"\n12345678901234567890,=1+1\n3.10,2026-01-31\n-4,+39 02\n')
+
+    def test_formulas_without_results(self):
+        book, new = make("sums.xlsx"), os.path.join(self.dir, "script.xlsx")
+        with zipfile.ZipFile(book) as old, zipfile.ZipFile(new, "w") as made:  # as programs write them
+            for name in old.namelist():
+                made.writestr(name, re.sub(rb"(</f>)<v>[^<]*</v>", rb"\1", old.read(name)))
+        self.assertTrue(office.uncalculated(new))
+        result, = self.convert(new, "csv")
+        with open(os.path.join(result.path, "Sums.csv")) as f:
+            self.assertEqual(f.read(), "2,42\n")
+
+    def test_web_pages(self):
+        with open(self.one("sums.xls", "html").path) as f:
+            page = f.read()
+        self.assertIn(">42</td>", page)
+        self.assertIn('<h2 id="sheet2">Sums</h2>', page)
+        path = os.path.join(self.dir, "export.xls")  # and the other way around: many programs save these as Excel
+        with open(path, "w") as f:
+            f.write("<html><body><table><tr><th colspan=2>Però</th><td>3</td></tr><tr><td>x<br>y<td>4.5</table></body></html>")
+        sheet, = xlsx.Book(self.one(path, "xlsx").path).sheets
+        self.assertEqual([[c.value for c in row.values()] for row in sheet.rows.values()], [["Però", 3], ["x\ny", 4.5]])
+
+    def test_same_table_with_other_signs(self):
+        with open(self.one("prices.csv", "tsv").path) as f:
+            self.assertEqual(f.read(), 'Name\tPrice\tWhen\nMela\t1,50\t2026-01-31\n"Pera, ""verde"""\t2,25\t2026-02-28\n')
+
+
+class Slides(Case):
+    def test_old_format(self):
+        made = self.one("talk.pptx", "ppt")
+        with open(made.path, "rb") as f:
+            data = f.read()
+        self.assertTrue(data.startswith(probe.OLE))
+        self.assertIn("Hello".encode("utf-16-le") if b"Hello" not in data else b"Hello", data)
+        words = run("pdftotext", self.one(made.path, "pdf").path, "-").split()
+        self.assertEqual(sorted(words), ["First", "Hello", "Second", "World"])
+
+
+class Drawings(Case):
+    def test_visio_publisher_and_corel(self):
+        self.assertIn("Dynamic to Static", run("pdftotext", self.one("connections.vsd", "pdf").path, "-"))
+        self.assertEqual(self.one("two-pages.pub", "pdf").count, 2)
+        colors = run("magick", self.one("bars.cdr", "png").path, "-format", "%k", "info:")
+        self.assertGreater(int(colors), 4)
+
+    def test_ready_made_shapes(self):
+        made = self.one("shapes.odg", "pdf")
+        self.assertGreaterEqual(run("pdftotext", made.path, "-").count("Shape"), 8)  # one is narrow
+
+    def test_metafiles(self):
+        made = self.one("plan.emf", "pdf")
+        width, height = map(float, re.search(r"size:\s+([\d.]+) x ([\d.]+)", run("pdfinfo", made.path)).groups())
+        self.assertAlmostEqual(width / height, 2, 1)
+        made = self.one("plan.emf", "png")
+        places = f"%[hex:p{{{made.width // 2},{made.height // 2}}}] %[hex:p{{2,2}}]"
+        self.assertEqual(run("magick", made.path, "-depth", "8", "-format", places, "info:"), "0000FE FFFFFF")  # a hair off, from the PDF
+
+    def test_into_opendocument(self):
+        for name in ("plan.dxf", "plan.emf", "connections.vsd"):
+            with self.subTest(name):
+                made = self.one(name, "odg")
+                self.assertIn(b"draw:path", zipfile.ZipFile(made.path).read("content.xml"))
+                self.assertEqual(self.one(made.path, "pdf").count, 1)
+
+    def test_outlines(self):
+        self.assertEqual(paths.text(paths.parse("M1 1h2v2l-2 0z")), "M1 1 L3 1 L3 3 L1 3 Z")
+        self.assertEqual(paths.text(paths.parse("L5 5L6 6")), "M5 5 L6 6")
+        self.assertEqual([round(v) for v in paths.bounds(paths.parse("M0 5A5 5 0 0110 5A5 5 0 010 5Z"))], [0, 0, 10, 10])
+        item = ElementTree.fromstring('<a xmlns:d="d" d:modifiers="25000" d:enhanced-path="M 0 0 L ?f1 $0"><d:equation d:name="f1" '
+                                      'd:formula="if(1-2,5,max(logwidth/4,3)*2)"/></a>')
+        self.assertEqual(customshape.Geometry(item, 10, 10).value("?f1"), 500)
+
+
 class Others(Case):
     def test_fonts_keep_their_shapes(self):
         from fontTools.pens.boundsPen import BoundsPen
@@ -811,7 +917,7 @@ class Output(Case):
         self.assertFalse([n for n in os.listdir(self.dir) if n.startswith(".")])
 
 
-class Tables(unittest.TestCase):
+class Tables(Case):
     def test_common_targets(self):
         common = formats.common_targets([("mov", "video"), ("flac", "audio")])
         self.assertIn("mp3", common)
@@ -821,6 +927,13 @@ class Tables(unittest.TestCase):
         self.assertNotIn("docx", formats.common_targets([("docx", "text")]))
         self.assertIn("mp4", formats.common_targets([("gif", "image")]))
         self.assertNotIn("mp4", formats.common_targets([("gif", "image"), ("jpg", "image")]))
+
+    def test_without_onlyoffice(self):
+        with mock.patch.object(routes, "installed", lambda tool: tool != routes.OFFICE):
+            self.assertEqual(sorted(formats.targets_of("docx")), ["epub", "html", "md", "txt"])
+            self.assertIn("pdf", formats.targets_of("vsd"))
+            self.assertEqual(formats.targets_of("ppt"), {})
+            self.assertEqual(self.one("plan.emf", "pdf").count, 1)
 
     def test_targets_are_explained(self):
         for table in formats.TARGETS.values():

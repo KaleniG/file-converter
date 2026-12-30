@@ -11,6 +11,8 @@ import threading
 class ConversionError(Exception):
     """Something went wrong, with a reason to show."""
 
+    code = 0  # what the program returned, if it was one
+
 
 class Unreadable(ConversionError):
     """A file can't be opened, for a reason worth telling."""
@@ -79,7 +81,9 @@ class Control:
                 raise Stopped
             if code != 0:
                 errors.seek(0)
-                raise ConversionError(reason(errors.read().decode(errors="replace"), command[0]))
+                failed = ConversionError(reason(errors.read().decode(errors="replace"), command[0]))
+                failed.code = code
+                raise failed
             return "".join(lines)
 
 
@@ -106,6 +110,13 @@ def environment() -> dict[str, str]:
     if fonts:
         env["FONTCONFIG_FILE"] = fonts
     return env
+
+
+def installed_fonts(control: Control) -> list[str]:
+    """The files of all fonts. Without the ones that only have letters of last
+    resort: programs that look for a letter by themselves would take those."""
+    files = sorted(set(control.run(["fc-list", "-f", "%{file}\n"]).splitlines()))
+    return [file for file in files if "unifont" not in os.path.basename(file).lower()]
 
 
 def linked(path: str, folder: str) -> str:

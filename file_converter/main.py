@@ -66,9 +66,9 @@ class Application(Adw.Application):
             application_name="File Converter", application_icon=APP_ID, version=__version__,
             developer_name="KaleniG", website="https://github.com/KaleniG/file-converter",
             issue_url="https://github.com/KaleniG/file-converter/issues",
-            comments="The converting is done by FFmpeg, ImageMagick, librsvg, img2pdf, VTracer, LibreOffice, Pandoc, "
-                     "WeasyPrint, Poppler, pdf2docx, Calibre, OCRmyPDF, Tesseract, Ghostscript, LibreDWG, libgxps, "
-                     "fontTools, Assimp, libarchive and 7-Zip.",
+            comments="The converting is done by FFmpeg, ImageMagick, librsvg, img2pdf, VTracer, ONLYOFFICE, Pandoc, "
+                     "WeasyPrint, Poppler, pdf2docx, Calibre, OCRmyPDF, Tesseract, Ghostscript, LibreDWG, ezdxf, libvisio, "
+                     "libcdr, libmspub, libgxps, Apache POI, fontTools, Assimp, libarchive and 7-Zip.",
         ).present(self.get_active_window())
 
 

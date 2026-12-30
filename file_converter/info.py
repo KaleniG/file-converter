@@ -246,6 +246,8 @@ def _others(e: Explanation, target: str, sources: list[Source], options: Options
             count(WARNING, "Drawings with several pages become a folder with a picture of each")
         if target == "pdf":
             count(LOSS, "Hard to edit afterwards, so keep the original too")
+        elif target == "odg":
+            count(LOSS, "Text becomes shapes, and can't be edited as text any more", lambda s: s.format in ("dxf", "dwg", "emf"))
     elif family == FONT:
         quadratic = {"ttf"}
         if target in ("woff", "woff2"):
@@ -289,7 +291,7 @@ def _others(e: Explanation, target: str, sources: list[Source], options: Options
 def explain_combined(sources: list[Source], options: Options) -> Explanation:
     """All images in one document."""
     fmt = FORMATS[options.combine]
-    e = Explanation(fmt.about, fmt.good_for, "img2pdf" if options.combine == "pdf" else "LibreOffice")
+    e = Explanation(fmt.about, fmt.good_for, "img2pdf" if options.combine == "pdf" else "ONLYOFFICE")
     readable = [s for s in sources if not s.error]
     e.total, pages = len(readable), sum(max(1, s.pages) for s in readable)
     _count(e, readable, WARNING, "Only the first frame of the animation is kept", lambda s: s.animated)
@@ -351,9 +353,14 @@ def _documents(e: Explanation, target: str, sources: list[Source], options: Opti
         count(LOSS, "Complicated layouts can shift a little", lambda s: s.format in OFFICE)
         count(LOSS, "The exact look isn't kept, only headings, lists, tables and pictures",
               lambda s: s.format in ("html", "md", "epub", "mobi", "azw3", "fb2"))
-        count(WARNING, "Long numbers and dates may be read differently than they were meant", lambda s: s.format in ("csv", "tsv"))
+        count(SAME, "Only plain numbers and dates like 2026-01-31 become numbers and dates, everything else stays text",
+              lambda s: s.format in ("csv", "tsv"))
         if target == "xls":
             count(WARNING, "Everything after row 65,536 is lost")
+        elif target == "doc":
+            count(SAME, "Holds rich text (RTF) under the old name, which every version of Word opens")
+        elif target == "ppt":
+            count(LOSS, "Notes and animations are left out, and charts and diagrams become pictures")
     if target in ("docx", "odt", "md", "epub", "html", "txt"):
         count(WARNING, "PDFs only store where each letter goes, so paragraphs and tables are guessed. Check the result",
               lambda s: pdf(s) and s.has_text and target not in ("html", "txt"))

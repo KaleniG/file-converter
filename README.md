@@ -23,14 +23,13 @@ one simple window in front of the programs most people already trust for this.
 | Audio | MP3, FLAC, WAV, M4A, Opus, OGG, AIFF, WMA, AC3 | FFmpeg |
 | Images | JPG, PNG, WebP, PDF, AVIF, HEIC, JXL, TIFF, BMP, ICO, GIF | ImageMagick, librsvg, img2pdf |
 | Images | SVG, redrawn as shapes | VTracer |
-| Documents: Word, ODT, RTF | each other, PDF, Markdown, HTML, text, EPUB | LibreOffice, Pandoc |
+| Documents: Word, ODT, RTF | each other, PDF, Markdown, HTML, text, EPUB | ONLYOFFICE, Pandoc |
 | Markdown, HTML, text | PDF, Word, ODT, RTF, EPUB, HTML | Pandoc, WeasyPrint |
-| Spreadsheets: Excel, ODS, CSV, TSV | each other, PDF, HTML | LibreOffice |
-| Presentations: PowerPoint, ODP | each other, PDF, JPG, PNG | LibreOffice, Poppler |
+| Spreadsheets: Excel, ODS, CSV, TSV | each other, PDF, HTML | ONLYOFFICE |
+| Presentations: PowerPoint, ODP | each other, PDF, JPG, PNG | ONLYOFFICE, Apache POI, Poppler |
 | PDF | Word, ODT, Markdown, text, HTML, JPG, PNG, SVG, EPUB | pdf2docx, Poppler, Calibre |
 | Ebooks: EPUB, MOBI, AZW3, FB2 | each other, PDF, Word, text | Calibre |
-
-| Drawings: Illustrator, EPS, CorelDRAW, Visio, Publisher, DWG, DXF, ODG | PDF, PNG, SVG, JPG, ODG, and DWG to DXF | LibreOffice, Ghostscript, LibreDWG |
+| Drawings: Illustrator, EPS, CorelDRAW, Visio, Publisher, DWG, DXF, ODG, EMF, WMF | PDF, PNG, SVG, JPG, ODG, and DWG to DXF | libvisio, libcdr, libmspub, ezdxf, LibreDWG, Ghostscript, WeasyPrint |
 | Fonts: TTF, OTF, WOFF, WOFF2 | each other | fontTools |
 | 3D models: STL, OBJ, GLB, glTF, PLY, DAE, 3MF, FBX | each other | Assimp |
 | Archives: ZIP, 7z, tar, RAR (only opened) | ZIP, 7z, tar.gz, tar.xz, tar.zst, tar.bz2 | libarchive, 7-Zip |
@@ -56,6 +55,11 @@ English, into a text file or a PDF with text to select and search.
   to convert: use *Extract Text (OCR)…* for those
 - Formats that their makers keep secret (CorelDRAW, Visio, Publisher, DWG, Apple's) are
   read by reverse-engineered tools, so check the result
+- Office files are converted by ONLYOFFICE's own converter, without its window. It
+  can't write the oldest formats: DOC files hold rich text, which every
+  Word opens, and PPT files lose notes and animations, with charts as pictures
+- Presentations of PowerPoint 95 and older can't be opened
+- Dates and numbers in spreadsheets look the way your country writes them (`LC_TIME`)
 - Wide spreadsheets are shrunk to the width of the page. *More Options* has a switch
 - Files protected by a password or by a shop's copy protection are refused
 - Web pages load their pictures while they are converted, as in a browser
@@ -79,7 +83,7 @@ inputs.file-converter = {
     enable = true;
     # The largest programs it uses, all on by default. What needs them disappears
     # from the app when they are off.
-    # libreoffice.enable = false;      # 1.8 GB: office files
+    # onlyoffice.enable = false;       # 1.6 GB: office files. Nothing if ONLYOFFICE is installed anyway
     # calibre.enable = false;          # 0.3 GB: ebooks
     # pdf2docx.enable = false;         # 1.4 GB: PDF to Word
     # ocr.enable = false;              # 0.2 GB: Extract Text
@@ -87,8 +91,8 @@ inputs.file-converter = {
 }
 ```
 
-LibreOffice and the others only work inside File Converter: they get no launchers and
-don't open any files.
+They only work inside File Converter: they get no launchers and don't open any files.
+ONLYOFFICE needs an x86-64 processor. Elsewhere, office files are left out.
 
 Then restart Files with `nautilus -q`.
 
@@ -111,6 +115,10 @@ nix develop          # a shell with the dependencies
 - `routes.py`: which programs turn one kind of document into another
 - `media.py`, `images.py`, `documents.py`, `fonts.py`, `data.py`: the converters. `media.plan()` decides, and the info
   buttons describe that same plan
+- `office.py` runs ONLYOFFICE's converter. `sheets.py` (with `xlsx.py` and `cellformat.py`) writes CSV and web pages and
+  sets up the pages of spreadsheets; `slides.py` and `ppt/SavePpt.java` write PPT
+- `odg.py` (with `customshape.py` and `paths.py`) draws OpenDocument drawings, `drawings.py` makes them and reads
+  metafiles, `cad.py` draws DXF
 - `info.py`: the explanations
 - `combine.py`, `ocr.py`: images into one document, and reading text
 - `batch.py`: puts results where they belong

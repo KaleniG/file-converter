@@ -2,36 +2,23 @@
 media and pictures. Follows routes.py, one program after the other."""
 
 import html
-import json
 import os
 import re
 import shutil
+import struct
 import sys
 import zipfile
-from xml.etree import ElementTree
 
-from . import data, formats, routes
+from . import data, drawings, formats, odg, office, routes, sheets, slides
 from .options import BALANCED, BEST, SMALL, Options
 from .probe import LOCKED, Source, probe
-from .tools import Control, ConversionError, linked
+from .tools import Control, ConversionError, installed_fonts, linked
 
 # Conversions with several files as their result put them in this folder.
 MANY = "many"
 
-PDF_IMAGES = {  # how pictures go into PDFs
-    SMALL: {"Quality": 60, "ReduceImageResolution": True, "MaxImageResolution": 150},
-    BALANCED: {"Quality": 88, "ReduceImageResolution": True, "MaxImageResolution": 300},
-    BEST: {"UseLosslessCompression": True, "ReduceImageResolution": False},
-}
 PAGE_IMAGES = {SMALL: (100, 75), BALANCED: (200, 88), BEST: (300, 95)}  # dots per inch, JPG quality
-OFFICE_FILTERS = {
-    "docx": "MS Word 2007 XML", "doc": "MS Word 97", "odt": "writer8", "rtf": "Rich Text Format",
-    "xlsx": "Calc MS Excel 2007 XML", "xls": "MS Excel 97", "ods": "calc8", "html": "HTML (StarCalc)",
-    "odg": "draw8", "pptx": "Impress MS PowerPoint 2007 XML", "ppt": "MS PowerPoint 97", "odp": "impress8",
-    # separator, quote, UTF-8, first line, ..., values as shown, ..., every sheet
-    "csv": "Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,false,false,false,-1",
-    "tsv": "Text - txt - csv (StarCalc):9,34,76,1,,0,false,true,false,false,false,-1",
-}
+PDF_IMAGES = {SMALL: (150, 60), BALANCED: (300, 88)}  # the same inside of PDFs, where the best quality is to leave them alone
 PANDOC_READS = {"docx": "docx", "odt": "odt", "html": "html", "md": "gfm+yaml_metadata_block"}
 PANDOC_WRITES = {"md": "gfm", "html": "html5", "txt": "plain", "epub": "epub3", "docx": "docx", "odt": "odt", "rtf": "rtf"}
 STYLE = """
@@ -57,8 +44,8 @@ PLAIN_MODELS = {"stl", "ply"}
 def has_quality(source: Source, target: str) -> bool:
     """Whether the quality makes a difference."""
     steps = routes.route(source.format, target)
-    return any(step == (routes.OFFICE, "pdf") for step in steps) and target in ("pdf", "jpg", "png") or target in ("jpg", "png") or (
-        target == "pdf" and any(tool == routes.WEASYPRINT for tool, _ in steps) and source.format != "txt")
+    pictures = {routes.OFFICE, routes.WEASYPRINT, routes.DRAWING}
+    return target in ("jpg", "png") or target == "pdf" and source.format != "txt" and any(tool in pictures for tool, _ in steps)
 
 
 def convert(source: Source, target: str, options: Options, out: str, work: str, control: Control):
@@ -97,37 +84,83 @@ class Step:
     def made(self, name=None) -> str:
         return os.path.join(self.folder, name or f"out.{self.target}")
 
-    # ── LibreOffice ───────────────────────────────────────────────────────
+    # ── ONLYOFFICE ────────────────────────────────────────────────────────
     def office(self):
-        path, reading = self.path, []
-        if self.format in ("csv", "tsv"):
-            path, separator = _clean_csv(self.path, self.folder, self.title)
-            reading = [f"--infilter=Text - txt - csv (StarCalc):{ord(separator)},34,76,1"]
-        if self.target == "pdf" and self.format in routes.SHEETS and self.options.fit_columns:
-            path = self._office_run(path, "ods", "calc8", reading)
-            _fit_columns(path)
-            reading = []
+        if self.format in routes.SHEETS:
+            return self._sheets()
+        if self.target == "doc":
+            # Every Word opens RTF under this name, and nothing but Word writes the real format.
+            if self.format == "rtf":
+                shutil.copyfile(self.path, self.made())
+            else:
+                os.replace(self._x2t(self.path, "rtf"), self.made())
+            return self.made()
+        made = self._x2t(self.path, self.target)
         if self.target == "pdf":
-            kind = ("calc" if self.format in routes.SHEETS else "impress" if self.format in routes.SLIDES
-                    else "draw" if self.format in routes.DRAWINGS else "writer")
-            settings = {k: {"type": "boolean" if isinstance(v, bool) else "long", "value": str(v).lower()}
-                        for k, v in PDF_IMAGES[self.options.quality].items()}
-            return self._office_run(path, "pdf", f"{kind}_pdf_Export:{json.dumps(settings)}", reading)
-        made = self._office_run(path, self.target, OFFICE_FILTERS[self.target], reading)
-        if self.target in ("csv", "tsv") and made is None:
-            return None
+            self._smaller(made)
         return made
 
-    def _office_run(self, path, ext, filter_, reading):
-        made = office(path, ext, self.folder, self.control, filter_, reading)
-        folder, files = os.path.dirname(made), sorted(os.listdir(os.path.dirname(made)))
-        if ext in ("csv", "tsv"):  # one file for each sheet: in-Sheet1.csv
-            os.mkdir(self.many)
-            stem = os.path.splitext(os.path.basename(path))[0] + "-"
-            for name in files:
-                shutil.move(os.path.join(folder, name), os.path.join(self.many, name.removeprefix(stem)))
-            return None
-        return made
+    def _x2t(self, path, target, *settings) -> str:
+        return office.convert(path, target, self.made(f"office.{target}"), self.folder, self.control, *settings)
+
+    def _smaller(self, pdf):
+        if self.options.quality in PDF_IMAGES and os.path.getsize(pdf) > 50_000:
+            made = pdf + ".new"
+            self.control.run([sys.executable, "-m", "file_converter.shrink", pdf, made, *map(str, PDF_IMAGES[self.options.quality])],
+                             env=python_path())
+            if os.path.getsize(made) < os.path.getsize(pdf):
+                os.replace(made, pdf)
+
+    def _sheets(self):
+        book, converted = self.path, True
+        if self.format in ("csv", "tsv"):
+            text = read_text(self.path)
+            separator = "\t" if self.format == "tsv" else data.separator(text)
+            if self.target in ("csv", "tsv"):
+                with open(self.made(), "w", encoding="utf-8", newline="") as file:
+                    file.write(sheets.separate(text, separator, "\t" if self.target == "tsv" else ","))
+                return self.made()
+            book = self.made("table.xlsx")
+            sheets.from_table(sheets.read_table(text, separator), self.title, book)
+        elif self.format == "xls" and self._is_page():
+            book = self.made("table.xlsx")
+            sheets.from_table(sheets.PageTables(read_text(self.path)).rows, self.title, book)
+        elif self.target in ("xls", "ods"):
+            return self._x2t(self.path, self.target)
+        elif self.format != "xlsx" or not zipfile.is_zipfile(self.path) or formats.extension(self.source.path) == "xlsb":
+            book = self._x2t(self.path, "xlsx")
+        else:
+            converted = False
+        if self.target == "xlsx":
+            return book if book != self.path else self._x2t(self.path, "xlsx")
+        if self.target in ("xls", "ods"):
+            return self._x2t(book, self.target)
+        if self.target == "pdf":
+            ready = self.made("pages.xlsx")
+            sheets.set_up_pages(book, ready, self.options.fit_columns, converted)
+            made = self._x2t(ready, "pdf", ("m_sJsonParams", sheets.PRINTING))
+            if probe(made, self.control).count >= sheets.MAX_PAGES:
+                raise ConversionError(f"This would be more than {sheets.MAX_PAGES} pages long." + (
+                    "" if self.options.fit_columns else " Shrinking wide sheets to the width of the page could help."))
+            self._smaller(made)
+            return made
+        if office.uncalculated(book):
+            book = office.calculated(book, self.folder, self.control)
+        if self.target == "html":
+            sheets.to_page(book, self.title, self.made())
+            return self.made()
+        os.mkdir(self.many)  # CSV: a file for each sheet
+        sheets.to_tables(book, self.many, self.target)
+        return None
+
+    def _is_page(self) -> bool:
+        with open(self.path, "rb") as file:
+            head = file.read(4000).removeprefix(b"\xef\xbb\xbf").replace(b"\0", b"").lower()
+        return head.lstrip(b"\xff\xfe \t\r\n").startswith(b"<") and re.search(rb"<(html|table|!doctype html)", head) is not None
+
+    def old_slides(self):
+        slides.save_ppt(self.path, self.made(), self.folder, self.control)
+        return self.made()
 
     # ── Pandoc ────────────────────────────────────────────────────────────
     def pandoc(self):
@@ -152,16 +185,20 @@ class Step:
 
     # ── WeasyPrint ────────────────────────────────────────────────────────
     def weasyprint(self):
-        command = ["weasyprint", "--quiet", "--base-url", self.home + "/"]
+        extra = []
         if self.source.format != "html":  # a page of its own brings its own style
             style = self.made("style.css")
             with open(style, "w") as file:
                 file.write(STYLE)
-            command += ["--stylesheet", style]
+            extra = ["--stylesheet", style]
+        return self._print_page(self.path, self.home, *extra)
+
+    def _print_page(self, page, home, *extra):
+        command = ["weasyprint", "--quiet", "--base-url", home + "/", *extra]
         if self.options.quality != BEST:
             dpi, quality = {SMALL: (110, 65), BALANCED: (220, 88)}[self.options.quality]
             command += ["--optimize-images", "--jpeg-quality", str(quality), "--dpi", str(dpi)]
-        self.control.run([*command, self.path, self.made()])
+        self.control.run([*command, page, self.made()])
         return self.made()
 
     # ── PDFs ──────────────────────────────────────────────────────────────
@@ -237,6 +274,103 @@ class Step:
                 raise ConversionError("LibreDWG can't read this drawing.") from None
         return self.made()
 
+    def dxf(self):
+        folders = list(dict.fromkeys(map(os.path.dirname, installed_fonts(self.control))))
+        self.control.run([sys.executable, "-m", "file_converter.cad", self.path, self.made("drawing.svg"), *folders],
+                         env={**python_path(), "XDG_CACHE_HOME": self.made("cache")})
+        self.control.run(["rsvg-convert", "--unlimited", "--format", "pdf", "--output", self.made(), self.made("drawing.svg")])
+        return self.made()
+
+    def foreign(self):
+        """Visio, Publisher and CorelDRAW."""
+        programs = {"vsd": ["vsd2odg"], "pub": ["pub2odg"], "cdr": ["cdr2odg", "cmx2odg"]}[self.format]
+        if formats.extension(self.source.path) == "cmx":
+            programs.reverse()
+        for program in programs:
+            try:
+                self.control.run([program, self.path, self.made()])
+                if zipfile.is_zipfile(self.made()) and zipfile.ZipFile(self.made()).namelist():
+                    return self.made()
+            except ConversionError:
+                pass
+        raise ConversionError(f"This {formats.FORMATS[self.format].name} file can't be read.")
+
+    def drawing(self):
+        page = self.made("page.html")
+        text = odg.Drawing(self.path, self.folder, self._picture).page()
+        with open(page, "w", encoding="utf-8") as file:
+            file.write(text)
+        return self._print_page(page, self.folder)
+
+    def _picture(self, path) -> str | None:
+        """A picture inside of a drawing, as one that web pages can show."""
+        made, pdf = path + ".png", path + ".pdf"
+        clear = ["-bordercolor", "white", "-border", "1", "-alpha", "set", "-fill", "none", "-floodfill", "+0+0", "white", "-shave", "1x1"]
+        try:
+            if path.endswith((".emf", ".wmf")):
+                self._metafile(path, pdf)
+                self.control.run(["pdftoppm", "-png", "-r", "300", "-singlefile", pdf, path])
+                self.control.run(["magick", made, *clear, made])  # what is around it
+            elif path.endswith(".ole"):  # a document inside, such as a chart
+                if not routes.installed(routes.OFFICE):
+                    return None
+                office.convert(path, "pdf", pdf, self.folder, self.control, quickly=True)
+                self.control.run(["pdftoppm", "-png", "-r", "200", "-singlefile", pdf, path])
+                self.control.run(["magick", made, "-trim", "+repage", *clear, made])
+            else:
+                self.control.run(["magick", f"{path}[0]", made])
+        except (ConversionError, struct.error):
+            return None
+        return made if os.path.exists(made) else None
+
+    def metafile(self):
+        return self._metafile(self.path, self.made())
+
+    def _metafile(self, path, out) -> str:
+        with open(path, "rb") as file:
+            modern = file.read(4) == b"\1\0\0\0"
+        size = drawings.metafile_size(path) or drawings.guessed_size(path)
+        ways = [lambda: self._simple_metafile(path, modern, out)]
+        if routes.installed(routes.OFFICE):  # which knows more
+            ways.insert(0, lambda: self._on_a_slide(path, size, out))
+        made = False
+        for way in ways:
+            try:
+                way()
+                made = True
+                if not self._blank(out):
+                    return out
+            except (ConversionError, struct.error):
+                pass
+        if not made:
+            raise ConversionError("This metafile can't be read.")
+        return out
+
+    def _on_a_slide(self, path, size, out):
+        slide = out + ".pptx"
+        drawings.on_a_slide(path, *size, slide)
+        # It can get lost in odd curves, and then takes all the memory there is.
+        office.convert(slide, "pdf", out, self.folder, self.control, quickly=True)
+
+    def _simple_metafile(self, path, modern, out):
+        svg = out + ".svg"
+        self.control.run(["emf2svg-conv", "-p", "-i", path, "-o", svg] if modern else ["wmf2svg", "-o", svg, path])
+        self.control.run(["rsvg-convert", "--unlimited", "--format", "pdf", "--output", out, svg])
+
+    def _blank(self, pdf) -> bool:
+        colors = self.control.run(["pdftoppm", "-r", "30", "-singlefile", pdf, pdf + "-small"]) or self.control.run(
+            ["magick", pdf + "-small.ppm", "-format", "%k", "info:"])
+        return colors.strip() == "1"
+
+    def shapes(self):
+        """An OpenDocument drawing out of a PDF."""
+        pages = max(1, probe(self.path, self.control).pages)
+        files = [self.made(f"page-{page}.svg") for page in range(1, pages + 1)]
+        for page, file in enumerate(files, 1):
+            self.control.run(["pdftocairo", "-svg", "-f", str(page), "-l", str(page), self.path, file])
+        drawings.to_odg(files, self.title, self.made())
+        return self.made()
+
     # ── Fonts ─────────────────────────────────────────────────────────────
     def fonts(self):
         self.control.run([*FONT_TOOL, "convert", self.path, self.made(), self.target], env=python_path())
@@ -303,19 +437,6 @@ def python_path() -> dict[str, str]:
     return {"PYTHONPATH": ":".join(p for p in sys.path if p)}
 
 
-def office(path: str, ext: str, folder: str, control: Control, filter_: str = "", reading: list[str] = ()) -> str:
-    """Converts with LibreOffice, in a folder for this alone. Returns the (first) file it made."""
-    out = os.path.join(folder, f"office-{ext}")
-    control.run([
-        "soffice", f"-env:UserInstallation=file://{folder}/profile", "--headless", "--norestore", "--nolockcheck",
-        *reading, "--convert-to", f"{ext}:{filter_ or OFFICE_FILTERS[ext]}", "--outdir", out, path,
-    ], env={"HOME": folder, "SAL_USE_VCLPLUGIN": "svp"})
-    files = sorted(os.listdir(out)) if os.path.isdir(out) else []
-    if not files:
-        raise ConversionError("LibreOffice can't open this file. It may be damaged or protected by a password.")
-    return os.path.join(out, files[0])
-
-
 def read_text(path: str) -> str:
     """The text of a file, whichever of the usual encodings it is in."""
     with open(path, "rb") as file:
@@ -326,92 +447,6 @@ def read_text(path: str) -> str:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return data.decode("cp1252", errors="replace")
-
-
-def _clean_csv(path: str, folder: str, title: str) -> tuple[str, str]:
-    """A copy in UTF-8, and its separator: Italian ones, for example, use ;"""
-    text = read_text(path)
-    # LibreOffice names the sheet after the file.
-    copy = os.path.join(folder, (re.sub(r"[^\w .-]", "_", title).strip(" .")[:31] or "Sheet") + ".csv")
-    with open(copy, "w", encoding="utf-8", newline="") as file:
-        file.write(text)
-    return copy, "\t" if path.lower().endswith((".tsv", ".tab")) else data.separator(text)
-
-
-def _fit_columns(path: str):
-    """Makes the sheets of an ODS print no wider than a page, turned sideways when
-    they are wide. Sheets with a scale of their own keep it."""
-    changed = path + ".new"
-    with zipfile.ZipFile(path) as old, zipfile.ZipFile(changed, "w") as new:
-        wide = _wide_layouts(old)
-
-        def fit(match):
-            layout = match[0]
-            scale = re.search(rb'style:scale-to="([^"]*)"', layout)
-            if b"scale-to-" in layout or (scale and scale[1] != b"100%"):
-                return layout
-            layout = re.sub(rb' style:scale-to="[^"]*"', b"", layout)
-            layout = layout.replace(b"<style:page-layout-properties",
-                                    b'<style:page-layout-properties style:scale-to-X="1" style:scale-to-Y="0"', 1)
-            name = re.search(rb'style:name="([^"]*)"', layout)
-            if name and name[1].decode() in wide and b'print-orientation="landscape"' not in layout:
-                layout = re.sub(rb' style:print-orientation="[^"]*"', b"", layout)
-                layout = layout.replace(b"fo:page-width=", b"fo:page-\0=").replace(b"fo:page-height=", b"fo:page-width=") \
-                    .replace(b"fo:page-\0=", b"fo:page-height=") \
-                    .replace(b"<style:page-layout-properties", b'<style:page-layout-properties style:print-orientation="landscape"', 1)
-            return layout
-
-        for item in old.infolist():
-            data = old.read(item)
-            if item.filename == "styles.xml":
-                data = re.sub(rb"<style:page-layout\b.*?</style:page-layout>", fit, data, flags=re.S)
-            new.writestr(item, data)
-    os.replace(changed, path)
-
-
-def _wide_layouts(package: zipfile.ZipFile) -> set[str]:
-    """The page layouts of sheets that are wider than an upright A4 page."""
-    if package.getinfo("content.xml").file_size > 60_000_000:
-        return set()  # would take too long to look through
-    content = ElementTree.fromstring(package.read("content.xml"))
-    styles = ElementTree.fromstring(package.read("styles.xml"))
-    ns = {p: f"urn:oasis:names:tc:opendocument:xmlns:{p}:1.0" for p in ("table", "style", "office")}
-
-    def name(prefix, tag):
-        return f"{{{ns[prefix]}}}{tag}"
-
-    masters = {m.get(name("style", "name")): m.get(name("style", "page-layout-name"))
-               for m in styles.iter(name("style", "master-page"))}
-    pages, widths = {}, {}
-    for style in content.iter(name("style", "style")):
-        pages[style.get(name("style", "name"))] = style.get(name("style", "master-page-name"))
-        column = style.find("style:table-column-properties", ns)
-        if column is not None:
-            widths[style.get(name("style", "name"))] = _centimeters(column.get(name("style", "column-width"), ""))
-    wide = set()
-    for sheet in content.iter(name("table", "table")):
-        used = 0
-        for row in sheet.iter(name("table", "table-row")):
-            position = 0
-            for cell in row:
-                position += int(cell.get(name("table", "number-columns-repeated"), "1"))
-                if len(cell):  # has something in it
-                    used = max(used, position)
-        total, position = 0.0, 0
-        for column in sheet.iter(name("table", "table-column")):
-            count = min(int(column.get(name("table", "number-columns-repeated"), "1")), used - position)
-            if count <= 0:
-                break
-            total += count * widths.get(column.get(name("table", "style-name")), 2.26)
-            position += count
-        if total > 19:
-            wide.add(masters.get(pages.get(sheet.get(name("table", "style-name")))))
-    return wide - {None}
-
-
-def _centimeters(length: str) -> float:
-    match = re.fullmatch(r"([\d.]+)(cm|mm|in|pt)", length)
-    return float(match[1]) * {"cm": 1, "mm": 0.1, "in": 2.54, "pt": 2.54 / 72}[match[2]] if match else 2.26
 
 
 def check(source: Source, target: str, out: str, control: Control):

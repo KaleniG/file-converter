@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "file-converter"
-version = "0.3.0"
+version = "0.4.0"
 description = "Convert nearly any file from GNOME Files"
 requires-python = ">=3.12"
-dependencies = ["PyGObject", "fonttools", "brotli", "PyYAML", "tomli-w"]
+dependencies = ["PyGObject", "ezdxf", "fonttools", "brotli", "pikepdf", "Pillow", "PyYAML", "tomli-w"]
 
 [project.scripts]
 file-converter = "file_converter.main:main"

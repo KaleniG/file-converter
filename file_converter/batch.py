@@ -56,7 +56,7 @@ class Batch:
         if self.options.combine:
             return self._combine()
         heavy = any(s.family == VIDEO for s in self.sources) and FORMATS[self.target].family in (VIDEO, IMAGE)
-        # LibreOffice needs memory, and Tesseract uses several cores by itself.
+        # Office files need memory, and Tesseract uses several cores by itself.
         most = 2 if self.ocr or any(s.family in DOCUMENTS for s in self.sources) else 4
         workers = 1 if heavy else max(1, min(most, (os.cpu_count() or 2) - 1))
         collected = None

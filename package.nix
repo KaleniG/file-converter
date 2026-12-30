@@ -1,6 +1,8 @@
 {
   lib,
+  stdenv,
   callPackage,
+  runCommand,
   writeText,
   python3Packages,
   wrapGAppsHook4,
@@ -22,7 +24,13 @@
   libredwg,
   assimp,
   libarchive,
-  libreoffice,
+  coreutils,
+  fontconfig,
+  libemf2svg,
+  libwmf,
+  util-linux,
+  onlyoffice-desktopeditors,
+  onlyoffice-documentserver,
   calibre,
   # fonts of the same widths as Microsoft's, or documents don't fit their pages
   carlito,
@@ -30,7 +38,7 @@
   liberation_ttf,
   qpdf, # only for the tests
   # The large ones can be left out. What needs them then disappears from the app.
-  withLibreOffice ? true, # Word, Excel, PowerPoint and OpenDocument files
+  withOnlyOffice ? stdenv.hostPlatform.isx86_64, # Word, Excel, PowerPoint and OpenDocument files
   withCalibre ? true, # ebooks
   withPdf2docx ? true, # PDF to Word, ODT and Markdown
   withOcr ? true, # reading the text in pictures
@@ -40,6 +48,15 @@
 
 let
   appId = "io.github.kalenig.FileConverter";
+
+  # The converter inside of ONLYOFFICE, as it is installed for editing: whoever has
+  # that needs no more space for this. It wants a list of the fonts, which the
+  # editor makes itself, but here a small program of the server does.
+  onlyoffice = runCommand "onlyoffice-converter" { } ''
+    mkdir -p $out/bin
+    ln -s ${onlyoffice-desktopeditors.derivation}/share/desktopeditors/converter/x2t $out/bin/x2t
+    ln -s ${onlyoffice-documentserver.x2t.components.allfontsgen}/bin/allfontsgen $out/bin/allfontsgen
+  '';
   tools = [
     ffmpeg
     imagemagick
@@ -55,10 +72,19 @@ let
     libredwg
     assimp
     libarchive
+    coreutils
+    fontconfig
+    libemf2svg
+    libwmf
+    util-linux
     python3Packages.weasyprint
     (callPackage ./nix/mat2.nix { })
+    (callPackage ./nix/writerperfect.nix { })
   ]
-  ++ lib.optional withLibreOffice libreoffice
+  ++ lib.optionals withOnlyOffice [
+    onlyoffice
+    (callPackage ./nix/save-ppt.nix { })
+  ]
   ++ lib.optional withCalibre calibre
   ++ lib.optional withPdf2docx python3Packages.pdf2docx
   ++ lib.optional withOcr (callPackage ./nix/ocrmypdf.nix { });
@@ -82,7 +108,7 @@ let
 in
 python3Packages.buildPythonApplication {
   pname = "file-converter";
-  version = "0.3.0";
+  version = "0.4.0";
   pyproject = true;
 
   # only what the app is made of, so editing the README doesn't rebuild it
@@ -96,11 +122,16 @@ python3Packages.buildPythonApplication {
     ];
   };
 
+  sourceRoot = "source"; # one of the programs for the tests makes a folder beside it
+
   build-system = [ python3Packages.setuptools ];
   dependencies = with python3Packages; [
     pygobject3
+    ezdxf
     fonttools
     brotli # for WOFF2
+    pikepdf
+    pillow
     pyyaml
     tomli-w
   ];
